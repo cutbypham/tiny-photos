@@ -808,12 +808,21 @@ class MainActivity : Activity() {
         val filtered = if (searchQuery.isEmpty()) {
             baseFiltered
         } else {
+            val q = searchQuery.lowercase(Locale.ROOT)
+            val isExtQuery = q.startsWith(".") && !q.contains(" ")
             baseFiltered.filter { item ->
-                val name = item.filePath.substringAfterLast('/', "")
-                val dateLabel = monthFmt.format(Date(item.dateTakenMs))
+                val name = item.filePath.substringAfterLast('/', "").lowercase(Locale.ROOT)
+                val folder = item.folderPath.lowercase(Locale.ROOT)
+                val mime = item.mimeType.lowercase(Locale.ROOT)
+                val dateLabel = monthFmt.format(Date(item.dateTakenMs)).lowercase(Locale.ROOT)
                 val kind = if (item.isVideo) "video" else "photo"
-                val haystack = "$name ${item.folderPath} ${item.mimeType} $dateLabel $kind"
-                fuzzyMatchScore(haystack, searchQuery) >= 0
+                if (isExtQuery) {
+                    name.endsWith(q) || mime.endsWith(q.removePrefix("."))
+                } else {
+                    name.contains(q) || folder.contains(q) || mime.contains(q) ||
+                        dateLabel.contains(q) || kind.contains(q) ||
+                        fuzzyMatchScore(name, q) >= 0
+                }
             }.sortedByDescending { it.dateTakenMs }
         }
         val sig = filtered.fold(filtered.size * 31) { acc, it ->
