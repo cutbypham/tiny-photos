@@ -29,7 +29,7 @@ class RiverAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): TileHolder {
         val ctx = parent.context
         val root = FrameLayout(ctx).apply {
-            setBackgroundColor(Color.parseColor("#161616"))
+            setBackgroundColor(Color.parseColor("#0D0D0D"))
             layoutParams = ViewGroup.MarginLayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT

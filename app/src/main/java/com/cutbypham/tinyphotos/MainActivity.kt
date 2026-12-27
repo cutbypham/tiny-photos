@@ -86,7 +86,7 @@ class MainActivity : Activity() {
         })
 
         val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#0A0A0A"))
+            setBackgroundColor(Color.BLACK)
         }
 
         // River flow masonry RecyclerView
@@ -140,7 +140,7 @@ class MainActivity : Activity() {
             setPadding((16 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.argb(210, 10, 10, 10), Color.argb(0, 10, 10, 10))
+                intArrayOf(Color.argb(220, 0, 0, 0), Color.argb(0, 0, 0, 0))
             )
         }
 
@@ -181,7 +181,7 @@ class MainActivity : Activity() {
 
         emptyButton = TextView(this).apply {
             text = "Allow access"
-            setTextColor(Color.parseColor("#0A0A0A"))
+            setTextColor(Color.BLACK)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setPadding((22 * dp).toInt(), (10 * dp).toInt(), (22 * dp).toInt(), (10 * dp).toInt())
