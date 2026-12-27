@@ -7,12 +7,19 @@ import android.graphics.RectF
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.ViewConfiguration
 import android.widget.ImageView
+import kotlin.math.abs
 
-/** Lightweight pinch/double-tap zoomable ImageView that yields horizontal swipes to parent at 1x. */
+/** Lightweight pinch/double-tap zoomable ImageView with swipe-down-to-dismiss at 1x. */
 class ZoomableImageView(context: Context) : ImageView(context) {
 
     var onSingleTap: (() -> Unit)? = null
+    var onSwipeDownDismiss: (() -> Unit)? = null
+    var onSwipeDownProgress: ((Float) -> Unit)? = null
+
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val dismissThresholdPx = 120f * context.resources.displayMetrics.density
 
     private val matrixValues = FloatArray(9)
     private val imgMatrix = Matrix()
@@ -21,9 +28,12 @@ class ZoomableImageView(context: Context) : ImageView(context) {
     private val maxScale = 4f
     private var baseScale = 1f
 
+    private var downX = 0f
+    private var downY = 0f
     private var lastX = 0f
     private var lastY = 0f
     private var isDragging = false
+    private var isSwipingDown = false
 
     private val scaleDetector = ScaleGestureDetector(context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -78,6 +88,10 @@ class ZoomableImageView(context: Context) : ImageView(context) {
     }
 
     fun resetZoom() {
+        translationY = 0f
+        scaleX = 1f
+        scaleY = 1f
+        isSwipingDown = false
         fitToView()
     }
 
@@ -138,13 +152,17 @@ class ZoomableImageView(context: Context) : ImageView(context) {
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
                 lastX = event.x
                 lastY = event.y
                 isDragging = false
+                isSwipingDown = false
                 parent?.requestDisallowInterceptTouchEvent(currentScale > 1.02f)
             }
             MotionEvent.ACTION_MOVE -> {
                 if (scaleDetector.isInProgress || event.pointerCount > 1) {
+                    if (isSwipingDown) cancelSwipeDown()
                     parent?.requestDisallowInterceptTouchEvent(true)
                     isDragging = false
                 } else if (currentScale > 1.02f) {
@@ -158,14 +176,43 @@ class ZoomableImageView(context: Context) : ImageView(context) {
                     isDragging = true
                     parent?.requestDisallowInterceptTouchEvent(true)
                 } else {
-                    parent?.requestDisallowInterceptTouchEvent(false)
+                    val totalDx = event.x - downX
+                    val totalDy = event.y - downY
+                    if (!isSwipingDown && totalDy > touchSlop && totalDy > abs(totalDx) * 1.35f) {
+                        isSwipingDown = true
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    if (isSwipingDown) {
+                        val dragY = totalDy.coerceAtLeast(0f)
+                        val progress = (dragY / (dismissThresholdPx * 2f)).coerceIn(0f, 1f)
+                        translationY = dragY
+                        val s = 1f - progress * 0.14f
+                        scaleX = s
+                        scaleY = s
+                        onSwipeDownProgress?.invoke(progress)
+                    } else {
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                    }
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (isSwipingDown) {
+                    if (event.actionMasked == MotionEvent.ACTION_UP && translationY >= dismissThresholdPx) {
+                        onSwipeDownDismiss?.invoke()
+                    } else {
+                        cancelSwipeDown()
+                    }
+                }
                 isDragging = false
                 parent?.requestDisallowInterceptTouchEvent(false)
             }
         }
         return true
+    }
+
+    private fun cancelSwipeDown() {
+        isSwipingDown = false
+        animate().translationY(0f).scaleX(1f).scaleY(1f).setDuration(140).start()
+        onSwipeDownProgress?.invoke(0f)
     }
 }

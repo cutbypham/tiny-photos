@@ -26,6 +26,7 @@ import java.util.Locale
 class ViewerActivity : Activity() {
 
     private lateinit var loader: ThumbLoader
+    private lateinit var rootView: FrameLayout
     private lateinit var recycler: RecyclerView
     private lateinit var layoutManager: LinearLayoutManager
     private lateinit var topBar: LinearLayout
@@ -55,6 +56,7 @@ class ViewerActivity : Activity() {
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
         }
+        rootView = root
 
         layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         pagerAdapter = PagerAdapter()
@@ -246,6 +248,16 @@ class ViewerActivity : Activity() {
                     FrameLayout.LayoutParams.MATCH_PARENT
                 )
                 onSingleTap = { toggleChrome() }
+                onSwipeDownProgress = { progress ->
+                    val alpha = (255 * (1f - progress * 0.7f)).toInt().coerceIn(60, 255)
+                    rootView.setBackgroundColor(Color.argb(alpha, 0, 0, 0))
+                    topBar.alpha = (1f - progress * 1.5f).coerceIn(0f, 1f)
+                }
+                onSwipeDownDismiss = {
+                    finish()
+                    @Suppress("DEPRECATION")
+                    overridePendingTransition(0, android.R.anim.fade_out)
+                }
             }
             container.addView(image)
 
