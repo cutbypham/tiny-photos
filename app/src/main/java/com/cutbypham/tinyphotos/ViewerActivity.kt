@@ -130,6 +130,7 @@ class ViewerActivity : Activity() {
                         if (pos != currentIndex) stopActiveVideo()
                         currentIndex = pos
                         updateHeader()
+                        if (sheetVisible) updateDetailSheet()
                     }
                 }
             }
@@ -465,6 +466,14 @@ class ViewerActivity : Activity() {
     }
 
     private fun showSheet() {
+        sheetVisible = true
+        registerBackCallback()
+        videoControlsWrap.visibility = View.GONE
+        updateDetailSheet()
+        detailSheet.visibility = View.VISIBLE
+    }
+
+    private fun updateDetailSheet() {
         val item = items.getOrNull(currentIndex) ?: return
         val fileName = item.filePath.substringAfterLast('/', "—")
         val sizeStr = if (item.filePath.isNotEmpty()) {
@@ -482,10 +491,6 @@ class ViewerActivity : Activity() {
             append("Type: ${item.mimeType}")
         }
         drawActionBtn.visibility = if (item.isVideo) View.GONE else View.VISIBLE
-        sheetVisible = true
-        registerBackCallback()
-        videoControlsWrap.visibility = View.GONE
-        detailSheet.visibility = View.VISIBLE
     }
 
     private fun hideSheet() {
@@ -690,6 +695,7 @@ class ViewerActivity : Activity() {
         pagerAdapter.notifyItemRemoved(index)
         currentIndex = index.coerceAtMost(items.lastIndex)
         updateHeader()
+        if (sheetVisible) updateDetailSheet()
     }
 
     private inner class PagerAdapter : RecyclerView.Adapter<PagerAdapter.PageHolder>() {

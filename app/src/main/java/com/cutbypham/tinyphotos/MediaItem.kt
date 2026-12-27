@@ -121,10 +121,18 @@ object MediaStoreRepo {
                 val takenMs = if (takenIdx >= 0 && !c.isNull(takenIdx)) c.getLong(takenIdx) else 0L
                 val dateAddedSec = c.getLong(addedIdx)
                 val dateModSec = c.getLong(modIdx)
+                val relPath = if (relIdx >= 0 && !c.isNull(relIdx)) {
+                    c.getString(relIdx).trimEnd('/')
+                } else ""
+                val filePath = if (dataIdx >= 0 && !c.isNull(dataIdx)) c.getString(dataIdx) else ""
+                val fileModMs = if (filePath.isNotEmpty()) {
+                    try { java.io.File(filePath).lastModified() } catch (_: Throwable) { 0L }
+                } else 0L
                 val rawDateMs = when {
                     takenMs > 0L -> takenMs
-                    dateAddedSec > 0L -> dateAddedSec * 1000L
-                    else -> dateModSec * 1000L
+                    fileModMs > 0L -> fileModMs
+                    dateModSec > 0L -> dateModSec * 1000L
+                    else -> dateAddedSec * 1000L
                 }
                 val rawW = c.getInt(wIdx)
                 val rawH = c.getInt(hIdx)
@@ -133,10 +141,6 @@ object MediaStoreRepo {
                 val w = if (rotated) rawH else rawW
                 val h = if (rotated) rawW else rawH
                 val duration = if (durIdx >= 0) c.getLong(durIdx) else 0L
-                val relPath = if (relIdx >= 0 && !c.isNull(relIdx)) {
-                    c.getString(relIdx).trimEnd('/')
-                } else ""
-                val filePath = if (dataIdx >= 0 && !c.isNull(dataIdx)) c.getString(dataIdx) else ""
                 val uri = ContentUris.withAppendedId(collection, id)
                 out.add(MediaItem(id, uri, mime, isVideo, rawDateMs, w, h, duration, relPath, filePath))
             }
