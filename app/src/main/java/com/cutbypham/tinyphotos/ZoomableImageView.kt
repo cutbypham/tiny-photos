@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.ViewConfiguration
@@ -37,6 +38,7 @@ class ZoomableImageView(context: Context) : ImageView(context) {
     private var isDragging = false
     private var isSwipingDown = false
     private var isSwipingUp = false
+    private var dismissTicked = false
 
     private val scaleDetector = ScaleGestureDetector(context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -162,6 +164,7 @@ class ZoomableImageView(context: Context) : ImageView(context) {
                 isDragging = false
                 isSwipingDown = false
                 isSwipingUp = false
+                dismissTicked = false
                 parent?.requestDisallowInterceptTouchEvent(currentScale > 1.02f)
             }
             MotionEvent.ACTION_MOVE -> {
@@ -192,6 +195,12 @@ class ZoomableImageView(context: Context) : ImageView(context) {
                     }
                     if (isSwipingDown) {
                         val dragY = totalDy.coerceAtLeast(0f)
+                        if (!dismissTicked && dragY >= dismissThresholdPx) {
+                            dismissTicked = true
+                            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        } else if (dismissTicked && dragY < dismissThresholdPx) {
+                            dismissTicked = false
+                        }
                         val progress = (dragY / (dismissThresholdPx * 2f)).coerceIn(0f, 1f)
                         translationY = dragY
                         val s = 1f - progress * 0.14f

@@ -11,23 +11,28 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
-import java.io.File
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.WindowInsets
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.StaggeredGridLayoutManager
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
@@ -39,19 +44,42 @@ class MainActivity : Activity() {
     private lateinit var countLabel: TextView
     private lateinit var trashButton: TextView
     private lateinit var header: LinearLayout
+    private lateinit var folderScroll: HorizontalScrollView
+    private lateinit var folderRow: LinearLayout
     private lateinit var selBar: LinearLayout
     private lateinit var selCountLabel: TextView
+    private lateinit var pinchPill: TextView
+    private lateinit var dateBubble: TextView
+    private lateinit var scrollThumb: View
     private lateinit var emptyView: LinearLayout
     private lateinit var emptyTitle: TextView
     private lateinit var emptyButton: TextView
 
     private val queryPool = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val monthFmt = SimpleDateFormat("MMM yyyy", Locale.getDefault())
+    private val hidePinchRunnable = Runnable {
+        pinchPill.animate().alpha(0f).setDuration(220).withEndAction {
+            pinchPill.visibility = View.GONE
+        }.start()
+    }
+    private val hideScrubRunnable = Runnable {
+        dateBubble.animate().alpha(0f).setDuration(240).withEndAction {
+            dateBubble.visibility = View.GONE
+        }.start()
+        scrollThumb.animate().alpha(0f).setDuration(240).start()
+    }
+
+    private var allItems: List<MediaItem> = emptyList()
+    private var activeFolder: String = FOLDER_ALL
     private var spanCount = 3
     private var gapPx = 4
     private var pinchAccum = 1f
     private var lastPinchChangeMs = 0L
+    private var isScrubbing = false
     private lateinit var scaleDetector: ScaleGestureDetector
+    private var backCallback: OnBackInvokedCallback? = null
+    private var lastTrashCount = 0
 
     private val observer = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) {
@@ -61,7 +89,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.setDecorFitsSystemWindows(false)
+        enableEdgeToEdge()
 
         val dp = resources.displayMetrics.density
         gapPx = (2f * dp).toInt().coerceAtLeast(2)
@@ -96,7 +124,6 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.BLACK)
         }
 
-        // River flow masonry RecyclerView
         layoutManager = StaggeredGridLayoutManager(spanCount, StaggeredGridLayoutManager.VERTICAL).apply {
             gapStrategy = StaggeredGridLayoutManager.GAP_HANDLING_MOVE_ITEMS_BETWEEN_SPANS
         }
@@ -107,13 +134,16 @@ class MainActivity : Activity() {
                 if (adapter.selectionMode) {
                     toggleSelection(pos)
                 } else {
+                    MediaStoreRepo.items = adapter.items
                     val intent = Intent(this, ViewerActivity::class.java).putExtra("index", pos)
                     startActivity(intent)
                 }
             },
             onLongClick = { pos ->
+                recycler.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 if (!adapter.selectionMode) {
                     adapter.selectionMode = true
+                    registerBackCallback()
                 }
                 toggleSelection(pos)
             }
@@ -147,30 +177,40 @@ class MainActivity : Activity() {
                     scaleDetector.onTouchEvent(e)
                 }
             })
+            addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
+                    if (!isScrubbing && kotlin.math.abs(dy) > 2) {
+                        updateScrollThumbAndBubble(showBubble = false)
+                    }
+                }
+            })
         }
         root.addView(recycler, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
-        // Minimal translucent floating top bar
-        header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding((16 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+        // Top container: header + folder filter pills
+        val topContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.argb(220, 0, 0, 0), Color.argb(0, 0, 0, 0))
+                intArrayOf(Color.argb(230, 0, 0, 0), Color.argb(140, 0, 0, 0), Color.argb(0, 0, 0, 0))
             )
         }
 
-        val title = TextView(this).apply {
+        header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((16 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (4 * dp).toInt())
+        }
+
+        header.addView(TextView(this).apply {
             text = "tiny-photos"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        }
-        header.addView(title)
+        })
 
         countLabel = TextView(this).apply {
             setTextColor(Color.parseColor("#8A8A8A"))
@@ -189,14 +229,27 @@ class MainActivity : Activity() {
             }
         }
         header.addView(trashButton)
+        topContainer.addView(header)
 
-        root.addView(header, FrameLayout.LayoutParams(
+        // Subtle horizontal folder filter row
+        folderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding((12 * dp).toInt(), (2 * dp).toInt(), (12 * dp).toInt(), (8 * dp).toInt())
+        }
+        folderScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            addView(folderRow)
+        }
+        topContainer.addView(folderScroll)
+
+        root.addView(topContainer, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.TOP
         ))
 
-        // Selection mode action bar (replaces header while multi-selecting)
+        // Selection mode action bar
         selBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -204,7 +257,7 @@ class MainActivity : Activity() {
             setPadding((12 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt())
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.argb(235, 0, 0, 0), Color.argb(0, 0, 0, 0))
+                intArrayOf(Color.argb(240, 0, 0, 0), Color.argb(0, 0, 0, 0))
             )
             addView(makeChip("×", dp) { exitSelection() })
             selCountLabel = TextView(this@MainActivity).apply {
@@ -233,6 +286,87 @@ class MainActivity : Activity() {
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.TOP
+        ))
+
+        // Transient pinch column count pill
+        pinchPill = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding((16 * dp).toInt(), (8 * dp).toInt(), (16 * dp).toInt(), (8 * dp).toInt())
+            background = GradientDrawable().apply {
+                setColor(Color.argb(215, 24, 24, 27))
+                cornerRadius = 999f
+            }
+            visibility = View.GONE
+            alpha = 0f
+        }
+        root.addView(pinchPill, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER
+        ))
+
+        // Fast-scroll date bubble + right-edge thumb
+        dateBubble = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
+            background = GradientDrawable().apply {
+                setColor(Color.argb(225, 24, 24, 27))
+                cornerRadius = 999f
+            }
+            visibility = View.GONE
+            alpha = 0f
+        }
+        root.addView(dateBubble, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END
+        ).apply { marginEnd = (26 * dp).toInt() })
+
+        val thumbW = (26 * dp).toInt()
+        val thumbH = (44 * dp).toInt()
+        scrollThumb = FrameLayout(this).apply {
+            alpha = 0f
+            addView(View(this@MainActivity).apply {
+                background = GradientDrawable().apply {
+                    setColor(Color.argb(200, 228, 228, 231))
+                    cornerRadius = 999f
+                }
+                layoutParams = FrameLayout.LayoutParams((4 * dp).toInt(), (32 * dp).toInt(), Gravity.END or Gravity.CENTER_VERTICAL).apply {
+                    marginEnd = (4 * dp).toInt()
+                }
+            })
+            setOnTouchListener { _, ev ->
+                if (adapter.items.isEmpty()) return@setOnTouchListener false
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                        isScrubbing = true
+                        scrollThumb.animate().cancel()
+                        scrollThumb.alpha = 1f
+                        val topBound = recycler.paddingTop.toFloat()
+                        val botBound = (root.height - recycler.paddingBottom - thumbH).toFloat().coerceAtLeast(topBound + 1f)
+                        val frac = ((ev.rawY - topBound) / (botBound - topBound)).coerceIn(0f, 1f)
+                        val targetPos = (frac * (adapter.items.size - 1)).toInt().coerceIn(0, adapter.items.lastIndex)
+                        layoutManager.scrollToPositionWithOffset(targetPos, 0)
+                        updateScrollThumbAndBubble(showBubble = true, forcedPos = targetPos, forcedFrac = frac)
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        isScrubbing = false
+                        scheduleHideScrub()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        root.addView(scrollThumb, FrameLayout.LayoutParams(
+            thumbW,
+            thumbH,
+            Gravity.TOP or Gravity.END
         ))
 
         // Empty / Permission state
@@ -271,7 +405,6 @@ class MainActivity : Activity() {
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
-        // Respect system bars edge-to-edge
         root.setOnApplyWindowInsetsListener { _, insets ->
             val top = if (Build.VERSION.SDK_INT >= 30) {
                 insets.getInsets(WindowInsets.Type.statusBars()).top
@@ -283,9 +416,9 @@ class MainActivity : Activity() {
             } else {
                 @Suppress("DEPRECATION") insets.systemWindowInsetBottom
             }
-            header.setPadding((16 * dp).toInt(), top + (10 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt())
+            header.setPadding((16 * dp).toInt(), top + (10 * dp).toInt(), (12 * dp).toInt(), (4 * dp).toInt())
             selBar.setPadding((12 * dp).toInt(), top + (8 * dp).toInt(), (10 * dp).toInt(), (14 * dp).toInt())
-            recycler.setPadding(gapPx / 2, top + (52 * dp).toInt(), gapPx / 2, bottom + (16 * dp).toInt())
+            recycler.setPadding(gapPx / 2, top + (84 * dp).toInt(), gapPx / 2, bottom + (16 * dp).toInt())
             insets
         }
 
@@ -304,11 +437,29 @@ class MainActivity : Activity() {
         cleanupOldTrash()
     }
 
-    private fun cleanupOldTrash() {
-        queryPool.execute {
-            try {
-                TrashStore.cleanupOld(this)
-            } catch (_: Throwable) {}
+    private fun enableEdgeToEdge() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+        }
+    }
+
+    private fun registerBackCallback() {
+        if (Build.VERSION.SDK_INT >= 33 && backCallback == null) {
+            val cb = OnBackInvokedCallback {
+                if (adapter.selectionMode) exitSelection()
+            }
+            backCallback = cb
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                cb
+            )
+        }
+    }
+
+    private fun unregisterBackCallback() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+            backCallback = null
         }
     }
 
@@ -318,6 +469,9 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(hidePinchRunnable)
+        mainHandler.removeCallbacks(hideScrubRunnable)
+        unregisterBackCallback()
         contentResolver.unregisterContentObserver(observer)
         queryPool.shutdownNow()
         loader.shutdown()
@@ -331,6 +485,131 @@ class MainActivity : Activity() {
         } else {
             @Suppress("DEPRECATION")
             super.onBackPressed()
+        }
+    }
+
+    private fun cleanupOldTrash() {
+        queryPool.execute {
+            try {
+                TrashStore.cleanupOld(this)
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun updateScrollThumbAndBubble(
+        showBubble: Boolean,
+        forcedPos: Int = -1,
+        forcedFrac: Float = -1f
+    ) {
+        val total = adapter.items.size
+        if (total < 12) return
+
+        val topBound = recycler.paddingTop.toFloat()
+        val botBound = (recycler.height - recycler.paddingBottom - scrollThumb.height).toFloat().coerceAtLeast(topBound + 1f)
+        val frac = if (forcedFrac >= 0f) {
+            forcedFrac
+        } else {
+            val range = (recycler.computeVerticalScrollRange() - recycler.computeVerticalScrollExtent()).coerceAtLeast(1)
+            (recycler.computeVerticalScrollOffset().toFloat() / range.toFloat()).coerceIn(0f, 1f)
+        }
+        val thumbY = topBound + frac * (botBound - topBound)
+        scrollThumb.y = thumbY
+        scrollThumb.animate().cancel()
+        scrollThumb.alpha = 1f
+
+        if (showBubble) {
+            val pos = if (forcedPos >= 0) forcedPos else {
+                val firsts = IntArray(spanCount)
+                layoutManager.findFirstVisibleItemPositions(firsts)
+                firsts.minOrNull()?.coerceIn(0, adapter.items.lastIndex) ?: 0
+            }
+            val item = adapter.items.getOrNull(pos)
+            if (item != null) {
+                dateBubble.text = monthFmt.format(Date(item.dateTakenMs))
+                dateBubble.y = thumbY + (scrollThumb.height - dateBubble.height) * 0.5f
+                dateBubble.animate().cancel()
+                dateBubble.visibility = View.VISIBLE
+                dateBubble.alpha = 1f
+            }
+        }
+        scheduleHideScrub()
+    }
+
+    private fun scheduleHideScrub() {
+        mainHandler.removeCallbacks(hideScrubRunnable)
+        mainHandler.postDelayed(hideScrubRunnable, 1100L)
+    }
+
+    private fun rebuildFolderPills() {
+        val dp = resources.displayMetrics.density
+        val folderNames = allItems
+            .map { it.folderPath.substringAfterLast('/', it.folderPath) }
+            .filter { it.isNotEmpty() }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .map { it.key }
+
+        if (folderNames.size <= 1) {
+            folderScroll.visibility = View.GONE
+            return
+        }
+
+        folderScroll.visibility = View.VISIBLE
+        folderRow.removeAllViews()
+        val options = listOf(FOLDER_ALL) + folderNames
+        options.forEach { name ->
+            val selected = name == activeFolder
+            val pill = TextView(this).apply {
+                text = name
+                setTextColor(if (selected) Color.BLACK else Color.parseColor("#A1A1AA"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                typeface = if (selected) Typeface.create("sans-serif-medium", Typeface.NORMAL) else Typeface.DEFAULT
+                setPadding((11 * dp).toInt(), (4 * dp).toInt(), (11 * dp).toInt(), (4 * dp).toInt())
+                background = GradientDrawable().apply {
+                    setColor(if (selected) Color.parseColor("#E5E5E5") else Color.argb(140, 28, 28, 30))
+                    cornerRadius = 999f
+                }
+                setOnClickListener {
+                    if (activeFolder != name) {
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        activeFolder = name
+                        applyFilter()
+                        rebuildFolderPills()
+                    }
+                }
+            }
+            folderRow.addView(pill, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = (6 * dp).toInt() })
+        }
+    }
+
+    private fun applyFilter() {
+        val filtered = if (activeFolder == FOLDER_ALL) {
+            allItems
+        } else {
+            allItems.filter { it.folderPath.substringAfterLast('/', it.folderPath) == activeFolder }
+        }
+        adapter.items = filtered
+        MediaStoreRepo.items = filtered
+        adapter.notifyDataSetChanged()
+        countLabel.text = if (filtered.isEmpty()) "" else "${filtered.size}"
+        trashButton.text = if (lastTrashCount > 0) "Trash · $lastTrashCount" else "Trash"
+        if (filtered.isEmpty()) {
+            recycler.visibility = View.GONE
+            emptyView.visibility = View.VISIBLE
+            emptyTitle.text = if (allItems.isEmpty()) {
+                "No photos yet.\nTake a shot or sync with Syncthing."
+            } else {
+                "No photos in $activeFolder."
+            }
+            emptyButton.visibility = View.GONE
+        } else {
+            emptyView.visibility = View.GONE
+            recycler.visibility = View.VISIBLE
         }
     }
 
@@ -375,13 +654,16 @@ class MainActivity : Activity() {
     private fun exitSelection() {
         adapter.selectionMode = false
         adapter.selectedIds.clear()
+        unregisterBackCallback()
         selBar.visibility = View.GONE
         header.visibility = View.VISIBLE
+        if (folderRow.childCount > 1) folderScroll.visibility = View.VISIBLE
         adapter.notifyDataSetChanged()
     }
 
     private fun updateSelectionBar() {
         header.visibility = View.GONE
+        folderScroll.visibility = View.GONE
         selBar.visibility = View.VISIBLE
         selCountLabel.text = "${adapter.selectedIds.size} selected"
     }
@@ -406,6 +688,7 @@ class MainActivity : Activity() {
     private fun deleteSelected() {
         val chosen = selectedItems()
         if (chosen.isEmpty()) return
+        recycler.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         exitSelection()
         queryPool.execute {
             var count = 0
@@ -428,6 +711,15 @@ class MainActivity : Activity() {
         layoutManager.spanCount = spanCount
         updateColumnWidth()
         adapter.notifyDataSetChanged()
+
+        // Tactile tick + transient fade-out pill
+        recycler.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        pinchPill.text = if (spanCount == 1) "1 col" else "$spanCount cols"
+        pinchPill.animate().cancel()
+        pinchPill.visibility = View.VISIBLE
+        pinchPill.alpha = 1f
+        mainHandler.removeCallbacks(hidePinchRunnable)
+        mainHandler.postDelayed(hidePinchRunnable, 650L)
     }
 
     private fun updateColumnWidth() {
@@ -477,24 +769,16 @@ class MainActivity : Activity() {
             val trashCount = try { TrashStore.count() } catch (_: Throwable) { 0 }
             mainHandler.post {
                 if (isFinishing || isDestroyed) return@post
-                trashButton.text = if (trashCount > 0) "Trash · $trashCount" else "Trash"
-                adapter.items = data
-                adapter.notifyDataSetChanged()
-                countLabel.text = if (data.isEmpty()) "" else "${data.size}"
-                if (data.isEmpty()) {
-                    recycler.visibility = View.GONE
-                    emptyView.visibility = View.VISIBLE
-                    emptyTitle.text = "No photos yet.\nTake a shot or sync with Syncthing."
-                    emptyButton.visibility = View.GONE
-                } else {
-                    emptyView.visibility = View.GONE
-                    recycler.visibility = View.VISIBLE
-                }
+                lastTrashCount = trashCount
+                allItems = data
+                rebuildFolderPills()
+                applyFilter()
             }
         }
     }
 
     companion object {
         private const val REQ_PERM = 101
+        private const val FOLDER_ALL = "All"
     }
 }

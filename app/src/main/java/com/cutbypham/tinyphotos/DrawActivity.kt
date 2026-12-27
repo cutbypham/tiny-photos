@@ -2,6 +2,7 @@ package com.cutbypham.tinyphotos
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -17,6 +18,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
@@ -27,31 +29,39 @@ import android.widget.Toast
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 
 class DrawActivity : Activity() {
+
+    private enum class Tool { PEN, ARROW, RECT }
 
     private val pool = Executors.newSingleThreadExecutor()
     private lateinit var canvasView: DrawCanvasView
     private lateinit var sizeBtn: TextView
+    private lateinit var toolBtn: TextView
 
     private val colors = intArrayOf(
-        Color.parseColor("#FF453A"), // Red
-        Color.parseColor("#FFD60A"), // Yellow
-        Color.parseColor("#38BDF8"), // Sky
-        Color.parseColor("#30D158"), // Green
+        Color.parseColor("#FF453A"),
+        Color.parseColor("#FFD60A"),
+        Color.parseColor("#38BDF8"),
+        Color.parseColor("#30D158"),
         Color.WHITE
     )
     private val colorSwatches = ArrayList<View>()
     private val strokeSizesDp = floatArrayOf(3f, 6f, 12f)
     private val strokeLabels = arrayOf("S", "M", "L")
     private var sizeIndex = 1
+    private var currentTool = Tool.PEN
     private var sourceFolder = ""
     private var sourceName = "photo.jpg"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        @Suppress("DEPRECATION")
-        window.setDecorFitsSystemWindows(false)
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+        }
 
         val uriStr = intent.getStringExtra("uri") ?: run { finish(); return }
         val uri = Uri.parse(uriStr)
@@ -70,7 +80,7 @@ class DrawActivity : Activity() {
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
-        // Top bar: Cancel / Undo / Clear / Save
+        // Top bar: Cancel / Undo / Clear / Share / Save
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -81,12 +91,9 @@ class DrawActivity : Activity() {
             )
             addView(makeChip("×", dp) { finish() })
             addView(View(this@DrawActivity), LinearLayout.LayoutParams(0, 1, 1f))
-            addView(makeChip("Undo", dp) { canvasView.undo() }.apply {
-                layoutParams = chipParams(dp)
-            })
-            addView(makeChip("Clear", dp) { canvasView.clear() }.apply {
-                layoutParams = chipParams(dp)
-            })
+            addView(makeChip("Undo", dp) { canvasView.undo() }.apply { layoutParams = chipParams(dp) })
+            addView(makeChip("Clear", dp) { canvasView.clear() }.apply { layoutParams = chipParams(dp) })
+            addView(makeChip("Share", dp) { shareAnnotated() }.apply { layoutParams = chipParams(dp) })
             addView(makeChip("Save", dp) { saveAnnotated() }.apply {
                 setTextColor(Color.BLACK)
                 background = GradientDrawable().apply {
@@ -102,31 +109,60 @@ class DrawActivity : Activity() {
             Gravity.TOP
         ))
 
-        // Bottom color & brush toolbar
+        // Bottom color, tool, and brush toolbar
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding((16 * dp).toInt(), (10 * dp).toInt(), (16 * dp).toInt(), (10 * dp).toInt())
+            setPadding((14 * dp).toInt(), (9 * dp).toInt(), (14 * dp).toInt(), (9 * dp).toInt())
             background = GradientDrawable().apply {
-                setColor(Color.argb(215, 20, 20, 22))
+                setColor(Color.argb(220, 20, 20, 22))
                 cornerRadius = 999f
             }
         }
 
         colors.forEachIndexed { idx, c ->
-            val swatchSize = (28 * dp).toInt()
+            val swatchSize = (26 * dp).toInt()
             val swatch = View(this).apply {
                 setOnClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     canvasView.setColor(c)
                     updateSwatches(idx, dp)
                 }
             }
             colorSwatches.add(swatch)
             bottomBar.addView(swatch, LinearLayout.LayoutParams(swatchSize, swatchSize).apply {
-                marginEnd = (10 * dp).toInt()
+                marginEnd = (8 * dp).toInt()
             })
         }
         updateSwatches(0, dp)
+
+        toolBtn = TextView(this).apply {
+            text = "✎"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            val s = (30 * dp).toInt()
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.argb(190, 52, 52, 56))
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                currentTool = when (currentTool) {
+                    Tool.PEN -> Tool.ARROW
+                    Tool.ARROW -> Tool.RECT
+                    Tool.RECT -> Tool.PEN
+                }
+                text = when (currentTool) {
+                    Tool.PEN -> "✎"
+                    Tool.ARROW -> "↗"
+                    Tool.RECT -> "▭"
+                }
+                canvasView.setTool(currentTool)
+            }
+            layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = (6 * dp).toInt() }
+        }
+        bottomBar.addView(toolBtn)
 
         sizeBtn = TextView(this).apply {
             text = strokeLabels[sizeIndex]
@@ -136,9 +172,10 @@ class DrawActivity : Activity() {
             val s = (30 * dp).toInt()
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.argb(180, 52, 52, 56))
+                setColor(Color.argb(190, 52, 52, 56))
             }
             setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 sizeIndex = (sizeIndex + 1) % strokeSizesDp.size
                 text = strokeLabels[sizeIndex]
                 canvasView.setStrokeWidthPx(strokeSizesDp[sizeIndex] * dp)
@@ -230,8 +267,8 @@ class DrawActivity : Activity() {
         TextView(this).apply {
             text = label
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
             background = GradientDrawable().apply {
                 setColor(Color.argb(150, 32, 32, 32))
                 cornerRadius = 999f
@@ -244,6 +281,41 @@ class DrawActivity : Activity() {
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { marginStart = (6 * dp).toInt() }
+
+    private fun shareAnnotated() {
+        val result = canvasView.exportBitmap() ?: run {
+            Toast.makeText(this, "Nothing to share yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        pool.execute {
+            val sharedUri = try {
+                val notesDir = File(cacheDir, "notes")
+                if (!notesDir.exists()) notesDir.mkdirs()
+                // Clean old temp notes so cache stays tiny
+                notesDir.listFiles()?.forEach { it.delete() }
+                val outName = "note_${System.currentTimeMillis()}.jpg"
+                val outFile = File(notesDir, outName)
+                FileOutputStream(outFile).use { fos ->
+                    result.compress(Bitmap.CompressFormat.JPEG, 90, fos)
+                }
+                NoteShareProvider.uriFor(outName)
+            } catch (_: Throwable) {
+                null
+            }
+            runOnUiThread {
+                if (sharedUri == null) {
+                    Toast.makeText(this, "Share failed", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/jpeg"
+                    putExtra(Intent.EXTRA_STREAM, sharedUri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(intent, "Share note"))
+            }
+        }
+    }
 
     private fun saveAnnotated() {
         val result = canvasView.exportBitmap() ?: run {
@@ -281,15 +353,20 @@ class DrawActivity : Activity() {
         }
     }
 
-    private class Stroke(val path: Path, val color: Int, val width: Float)
+    private sealed class DrawOp(val color: Int, val width: Float) {
+        class Freehand(val path: Path, color: Int, width: Float) : DrawOp(color, width)
+        class Arrow(var x1: Float, var y1: Float, var x2: Float, var y2: Float, color: Int, width: Float) : DrawOp(color, width)
+        class RectShape(var x1: Float, var y1: Float, var x2: Float, var y2: Float, color: Int, width: Float) : DrawOp(color, width)
+    }
 
     private class DrawCanvasView(context: Context) : View(context) {
         private var photo: Bitmap? = null
         private val photoRect = RectF()
-        private val strokes = ArrayList<Stroke>()
-        private var activePath: Path? = null
+        private val ops = ArrayList<DrawOp>()
+        private var activeOp: DrawOp? = null
         private var currentColor = Color.RED
         private var currentWidth = 14f
+        private var tool = Tool.PEN
 
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -305,17 +382,18 @@ class DrawActivity : Activity() {
 
         fun setColor(color: Int) { currentColor = color }
         fun setStrokeWidthPx(px: Float) { currentWidth = px }
+        fun setTool(t: Tool) { tool = t }
 
         fun undo() {
-            if (strokes.isNotEmpty()) {
-                strokes.removeAt(strokes.lastIndex)
+            if (ops.isNotEmpty()) {
+                ops.removeAt(ops.lastIndex)
                 invalidate()
             }
         }
 
         fun clear() {
-            if (strokes.isNotEmpty()) {
-                strokes.clear()
+            if (ops.isNotEmpty()) {
+                ops.clear()
                 invalidate()
             }
         }
@@ -335,14 +413,37 @@ class DrawActivity : Activity() {
             photoRect.set(left, top, left + dw, top + dh)
         }
 
+        private fun drawOp(canvas: Canvas, op: DrawOp) {
+            paint.color = op.color
+            paint.strokeWidth = op.width
+            when (op) {
+                is DrawOp.Freehand -> canvas.drawPath(op.path, paint)
+                is DrawOp.RectShape -> {
+                    val left = minOf(op.x1, op.x2)
+                    val top = minOf(op.y1, op.y2)
+                    val right = maxOf(op.x1, op.x2)
+                    val bottom = maxOf(op.y1, op.y2)
+                    canvas.drawRect(left, top, right, bottom, paint)
+                }
+                is DrawOp.Arrow -> {
+                    canvas.drawLine(op.x1, op.y1, op.x2, op.y2, paint)
+                    val angle = atan2((op.y2 - op.y1).toDouble(), (op.x2 - op.x1).toDouble())
+                    val headLen = (op.width * 3.8f).coerceAtLeast(24f)
+                    val wing = 0.52
+                    val lx = op.x2 - headLen * cos(angle - wing).toFloat()
+                    val ly = op.y2 - headLen * sin(angle - wing).toFloat()
+                    val rx = op.x2 - headLen * cos(angle + wing).toFloat()
+                    val ry = op.y2 - headLen * sin(angle + wing).toFloat()
+                    canvas.drawLine(op.x2, op.y2, lx, ly, paint)
+                    canvas.drawLine(op.x2, op.y2, rx, ry, paint)
+                }
+            }
+        }
+
         override fun onDraw(canvas: Canvas) {
             val bmp = photo ?: return
             canvas.drawBitmap(bmp, null, photoRect, null)
-            for (s in strokes) {
-                paint.color = s.color
-                paint.strokeWidth = s.width
-                canvas.drawPath(s.path, paint)
-            }
+            for (op in ops) drawOp(canvas, op)
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -351,17 +452,26 @@ class DrawActivity : Activity() {
             val y = event.y.coerceIn(photoRect.top, photoRect.bottom)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    val p = Path().apply { moveTo(x, y) }
-                    activePath = p
-                    strokes.add(Stroke(p, currentColor, currentWidth))
+                    val op = when (tool) {
+                        Tool.PEN -> DrawOp.Freehand(Path().apply { moveTo(x, y) }, currentColor, currentWidth)
+                        Tool.ARROW -> DrawOp.Arrow(x, y, x, y, currentColor, currentWidth)
+                        Tool.RECT -> DrawOp.RectShape(x, y, x, y, currentColor, currentWidth)
+                    }
+                    activeOp = op
+                    ops.add(op)
                     invalidate()
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    activePath?.lineTo(x, y)
+                    when (val op = activeOp) {
+                        is DrawOp.Freehand -> op.path.lineTo(x, y)
+                        is DrawOp.Arrow -> { op.x2 = x; op.y2 = y }
+                        is DrawOp.RectShape -> { op.x2 = x; op.y2 = y }
+                        null -> {}
+                    }
                     invalidate()
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    activePath = null
+                    activeOp = null
                 }
             }
             return true
@@ -379,11 +489,7 @@ class DrawActivity : Activity() {
             c.save()
             c.scale(scaleX, scaleY)
             c.translate(-photoRect.left, -photoRect.top)
-            for (s in strokes) {
-                paint.color = s.color
-                paint.strokeWidth = s.width
-                c.drawPath(s.path, paint)
-            }
+            for (op in ops) drawOp(c, op)
             c.restore()
             return out
         }

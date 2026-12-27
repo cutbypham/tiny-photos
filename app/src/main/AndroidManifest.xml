@@ -41,5 +41,11 @@
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden" />
 
+        <provider
+            android:name=".NoteShareProvider"
+            android:authorities="com.cutbypham.tinyphotos.notes"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
     </application>
 </manifest>

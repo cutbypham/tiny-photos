@@ -11,7 +11,10 @@ import android.provider.MediaStore
 import java.io.File
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.widget.FrameLayout
@@ -20,6 +23,8 @@ import android.widget.MediaController
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.VideoView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
@@ -42,6 +47,7 @@ class ViewerActivity : Activity() {
     private lateinit var pagerAdapter: PagerAdapter
     private var activeVideoView: VideoView? = null
     private var sheetVisible = false
+    private var backCallback: OnBackInvokedCallback? = null
 
     private var items: MutableList<MediaItem> = mutableListOf()
     private var currentIndex = 0
@@ -52,7 +58,9 @@ class ViewerActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.setDecorFitsSystemWindows(false)
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+        }
 
         items = MediaStoreRepo.items.toMutableList()
         if (items.isEmpty()) {
@@ -127,15 +135,12 @@ class ViewerActivity : Activity() {
         metaCol.addView(pathText)
         topBar.addView(metaCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        topBar.addView(makeActionChip("Share", dp) { shareCurrent() })
-        topBar.addView(makeActionChip("Delete", dp) { deleteCurrent() }.apply {
-            setTextColor(Color.parseColor("#FF6B6B"))
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            lp.marginStart = (6 * dp).toInt()
-            layoutParams = lp
+        topBar.addView(TextView(this).apply {
+            text = "↑"
+            setTextColor(Color.parseColor("#8A8A8A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setPadding((10 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt())
+            setOnClickListener { showSheet() }
         })
 
         root.addView(topBar, FrameLayout.LayoutParams(
@@ -231,9 +236,30 @@ class ViewerActivity : Activity() {
     }
 
     override fun onDestroy() {
+        unregisterBackCallback()
         stopActiveVideo()
         loader.shutdown()
         super.onDestroy()
+    }
+
+    private fun registerBackCallback() {
+        if (Build.VERSION.SDK_INT >= 33 && backCallback == null) {
+            val cb = OnBackInvokedCallback {
+                if (sheetVisible) hideSheet()
+            }
+            backCallback = cb
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                cb
+            )
+        }
+    }
+
+    private fun unregisterBackCallback() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+            backCallback = null
+        }
     }
 
     private fun stopActiveVideo() {
@@ -287,11 +313,13 @@ class ViewerActivity : Activity() {
         }
         drawActionBtn.visibility = if (item.isVideo) View.GONE else View.VISIBLE
         sheetVisible = true
+        registerBackCallback()
         detailSheet.visibility = View.VISIBLE
     }
 
     private fun hideSheet() {
         sheetVisible = false
+        unregisterBackCallback()
         detailSheet.visibility = View.GONE
     }
 
@@ -464,6 +492,8 @@ class ViewerActivity : Activity() {
             }
             container.addView(image)
 
+            val touchSlop = ViewConfiguration.get(parent.context).scaledTouchSlop
+            val dismissPx = 52f * dp
             val videoView = VideoView(parent.context).apply {
                 visibility = View.GONE
                 layoutParams = FrameLayout.LayoutParams(
@@ -471,6 +501,52 @@ class ViewerActivity : Activity() {
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     Gravity.CENTER
                 )
+                var downY = 0f
+                var swiping = false
+                setOnTouchListener { v, ev ->
+                    when (ev.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            downY = ev.rawY
+                            swiping = false
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dy = ev.rawY - downY
+                            if (!swiping && dy > touchSlop) {
+                                swiping = true
+                                v.parent?.requestDisallowInterceptTouchEvent(true)
+                            }
+                            if (swiping) {
+                                val drag = dy.coerceAtLeast(0f)
+                                val p = (drag / (dismissPx * 2f)).coerceIn(0f, 1f)
+                                v.translationY = drag
+                                v.scaleX = 1f - p * 0.12f
+                                v.scaleY = 1f - p * 0.12f
+                                rootView.setBackgroundColor(Color.argb((255 * (1f - p * 0.7f)).toInt().coerceIn(60, 255), 0, 0, 0))
+                                topBar.alpha = (1f - p * 1.5f).coerceIn(0f, 1f)
+                                return@setOnTouchListener true
+                            }
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            if (swiping) {
+                                v.parent?.requestDisallowInterceptTouchEvent(false)
+                                if (ev.actionMasked == MotionEvent.ACTION_UP && v.translationY >= dismissPx) {
+                                    v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    stopActiveVideo()
+                                    finish()
+                                    @Suppress("DEPRECATION")
+                                    overridePendingTransition(0, android.R.anim.fade_out)
+                                } else {
+                                    v.animate().translationY(0f).scaleX(1f).scaleY(1f).setDuration(140).start()
+                                    rootView.setBackgroundColor(Color.BLACK)
+                                    topBar.alpha = 1f
+                                }
+                                swiping = false
+                                return@setOnTouchListener true
+                            }
+                        }
+                    }
+                    false
+                }
             }
             container.addView(videoView)
 
