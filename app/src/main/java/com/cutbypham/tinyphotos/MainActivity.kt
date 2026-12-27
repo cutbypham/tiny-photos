@@ -571,11 +571,12 @@ class MainActivity : Activity() {
         scrollThumb.alpha = 1f
 
         if (showBubble) {
-            val pos = if (forcedPos >= 0) forcedPos else {
-                val firsts = IntArray(spanCount)
-                layoutManager.findFirstVisibleItemPositions(firsts)
-                firsts.minOrNull()?.coerceIn(0, adapter.rows.lastIndex) ?: 0
-            }
+            val topChild = recycler.getChildAt(0)
+            val pos = if (topChild != null) {
+                recycler.getChildAdapterPosition(topChild).coerceIn(0, adapter.rows.lastIndex)
+            } else if (forcedPos >= 0) {
+                forcedPos
+            } else 0
             val row = adapter.rows.getOrNull(pos)
             val dateMs = when (row) {
                 is RiverRow.Media -> row.item.dateTakenMs
@@ -878,7 +879,9 @@ class MainActivity : Activity() {
         getSharedPreferences("tiny_prefs", MODE_PRIVATE).edit().putInt("cols", spanCount).apply()
         layoutManager.spanCount = spanCount
         updateColumnWidth()
+        layoutManager.invalidateSpanAssignments()
         adapter.notifyDataSetChanged()
+        recycler.invalidateItemDecorations()
 
         // Tactile tick + transient fade-out pill
         recycler.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)

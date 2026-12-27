@@ -217,10 +217,18 @@ class RiverAdapter(
         val item = media.item
         val tileHeight = (columnWidthPx * item.heightRatio).toInt().coerceAtLeast(100)
 
-        val lp = tile.root.layoutParams
-        if (lp.height != tileHeight) {
-            lp.height = tileHeight
-            tile.root.layoutParams = lp
+        val lp = tile.root.layoutParams as? StaggeredGridLayoutManager.LayoutParams
+        if (lp != null) {
+            if (lp.height != tileHeight || lp.isFullSpan) {
+                lp.height = tileHeight
+                lp.isFullSpan = false
+                tile.root.layoutParams = lp
+            }
+        } else {
+            tile.root.layoutParams = StaggeredGridLayoutManager.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                tileHeight
+            ).apply { isFullSpan = false }
         }
 
         if (item.isVideo && item.durationMs > 0) {

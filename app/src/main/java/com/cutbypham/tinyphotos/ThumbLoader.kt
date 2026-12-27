@@ -56,10 +56,45 @@ class ThumbLoader(private val resolver: ContentResolver) {
 
         task.future = pool.submit {
             if (signal.isCanceled) return@submit
-            val bmp = try {
+            var bmp = try {
                 resolver.loadThumbnail(item.uri, Size(w, h), signal)
             } catch (_: Throwable) {
                 null
+            }
+            if (bmp == null && !signal.isCanceled) {
+                bmp = try {
+                    if (item.isVideo) {
+                        if (item.filePath.isEmpty()) return@submit
+                        val mmr = android.media.MediaMetadataRetriever()
+                        try {
+                            mmr.setDataSource(item.filePath)
+                            mmr.getScaledFrameAtTime(
+                                0L,
+                                android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                w,
+                                h
+                            )
+                        } finally {
+                            try { mmr.release() } catch (_: Throwable) {}
+                        }
+                    } else {
+                        val src = ImageDecoder.createSource(resolver, item.uri)
+                        ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                            val longest = maxOf(info.size.width, info.size.height)
+                            val target = maxOf(w, h)
+                            if (longest > target) {
+                                val s = target.toFloat() / longest.toFloat()
+                                decoder.setTargetSize(
+                                    (info.size.width * s).toInt().coerceAtLeast(1),
+                                    (info.size.height * s).toInt().coerceAtLeast(1)
+                                )
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
             }
             if (bmp == null || signal.isCanceled) return@submit
             cache.put(key, bmp)
