@@ -87,6 +87,11 @@ class ZoomableImageView(context: Context) : ImageView(context) {
         post { fitToView() }
     }
 
+    override fun setImageDrawable(drawable: android.graphics.drawable.Drawable?) {
+        super.setImageDrawable(drawable)
+        post { fitToView() }
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         fitToView()

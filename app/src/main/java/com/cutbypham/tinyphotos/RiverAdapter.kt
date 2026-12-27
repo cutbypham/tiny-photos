@@ -234,6 +234,9 @@ class RiverAdapter(
         if (item.isVideo && item.durationMs > 0) {
             tile.badge.text = item.formattedDuration()
             tile.badge.visibility = TextView.VISIBLE
+        } else if (item.mimeType.equals("image/gif", ignoreCase = true)) {
+            tile.badge.text = "GIF"
+            tile.badge.visibility = TextView.VISIBLE
         } else {
             tile.badge.visibility = TextView.GONE
         }

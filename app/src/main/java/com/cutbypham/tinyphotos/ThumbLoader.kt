@@ -3,6 +3,8 @@ package com.cutbypham.tinyphotos
 import android.content.ContentResolver
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
 import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
@@ -109,6 +111,36 @@ class ThumbLoader(private val resolver: ContentResolver) {
     }
 
     fun loadFull(view: ImageView, item: MediaItem, maxDimPx: Int) {
+        val isGif = item.mimeType.equals("image/gif", ignoreCase = true)
+        if (isGif) {
+            cancel(view)
+            val signal = CancellationSignal()
+            val task = PendingTask("${item.uri}@gif", signal)
+            view.setTag(TAG_TASK, task)
+            task.future = pool.submit {
+                if (signal.isCanceled) return@submit
+                val drawable: Drawable? = try {
+                    val src = ImageDecoder.createSource(resolver, item.uri)
+                    ImageDecoder.decodeDrawable(src)
+                } catch (_: Throwable) {
+                    null
+                }
+                if (drawable == null || signal.isCanceled) return@submit
+                mainHandler.post {
+                    val active = view.getTag(TAG_TASK) as? PendingTask
+                    if (active === task) {
+                        view.setImageDrawable(drawable)
+                        if (drawable is AnimatedImageDrawable) {
+                            drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                            drawable.start()
+                        }
+                        view.setTag(TAG_TASK, null)
+                    }
+                }
+            }
+            return
+        }
+
         val key = "${item.uri}@full$maxDimPx"
         cancel(view)
 
