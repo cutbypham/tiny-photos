@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Top-left tall river tile -->
+    <path
+        android:fillColor="#F4F4F5"
+        android:pathData="M34,29h15a5,5 0,0 1,5 5v20a5,5 0,0 1,-5 5h-15a5,5 0,0 1,-5 -5v-20a5,5 0,0 1,5 -5z" />
+    <!-- Top-right short river tile -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M62,29h12a5,5 0,0 1,5 5v10a5,5 0,0 1,-5 5h-12a5,5 0,0 1,-5 -5v-10a5,5 0,0 1,5 -5z" />
+    <!-- Bottom-left short river tile -->
+    <path
+        android:fillColor="#52525B"
+        android:pathData="M34,62h15a5,5 0,0 1,5 5v7a5,5 0,0 1,-5 5h-15a5,5 0,0 1,-5 -5v-7a5,5 0,0 1,5 -5z" />
+    <!-- Bottom-right tall river tile -->
+    <path
+        android:fillColor="#D4D4D8"
+        android:pathData="M62,52h12a5,5 0,0 1,5 5v17a5,5 0,0 1,-5 5h-12a5,5 0,0 1,-5 -5v-17a5,5 0,0 1,5 -5z" />
+</vector>
