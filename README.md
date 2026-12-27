@@ -1,15 +1,26 @@
 # tiny-photos
 
-A tiny, high-performance, local-first photo gallery for Android.
+A tiny, high-performance, local-first photo & video gallery for Android.
 
-**Release APK size:** ~252 KB (R8 minified, pure Kotlin + Views, only `androidx.recyclerview`).
+**Release APK size:** ~325 KB (R8 minified, pure Kotlin + Views, only `androidx.recyclerview`).
+
+## Download
+
+Grab the latest `.apk` from [GitHub Releases](https://github.com/cutbypham/tiny-photos/releases/latest) (Android 10+).
 
 ## Features
 
-- **River-flow layout:** vertical masonry grid (`StaggeredGridLayoutManager`) preserving natural aspect ratios, toggleable `2` / `3` / `4` columns.
-- **Fast local loading:** `MediaStore` query on a background thread + `ContentResolver.loadThumbnail` + in-memory `LruCache` with scroll cancellation.
-- **Zero-bloat viewer:** horizontal swipe paging (`PagerSnapHelper`), pinch & double-tap zoom, share, delete (`MediaStore.createDeleteRequest`), and hand-off to the system video player.
-- **Pure dark, edge-to-edge UI:** no accounts, no cloud, no telemetry.
+- **River-flow layout:** pure OLED black (`#000000`) masonry grid with natural aspect ratios and **Google Photos-style date headers** (`Today`, `Yesterday`, weekday, date) + one-tap select-all-day check circles.
+- **Two-finger pinch columns:** pinch in/out on the grid to switch between **`1`–`5` columns** with haptic feedback and a fade-out pill.
+- **Instant fuzzy search:** inline search bar supporting exact extension filters (`.mp4`, `.gif`, `.png`, `.jpg`), filename fuzzy match, folder, date, and `video`/`photo`.
+- **Smart folder pills:** subfolder filter row (`Screenshots`, `OpenCamera`, etc.) ranked automatically by **most used** (`All` covers root `DCIM/` + all subfolders).
+- **Hold-and-drag multi-select:** Google Photos-style range selection with auto-scroll, select all, share, and bulk trash.
+- **Zoomable inline video & GIF player:**
+  - Videos play inline via **`TextureView` + `MediaPlayer`** with smooth `1×`–`4×` pinch zoom, double-tap zoom, tap-frame play/pause, seek bar, and mute.
+  - Animated **`.gif`** support via built-in `ImageDecoder` + `AnimatedImageDrawable`.
+- **Gestures:** short `52dp` swipe-down-to-close (photos & videos), swipe-up details & actions sheet (`Draw`, `Share`, `Delete`).
+- **Screenshot note drawing:** `Pen`, `Arrow`, and `Rect` tools, 5 colors, `S`/`M`/`L` brush size, **Undo**, **Clear**, direct **Share** (zero file clutter), and **Save**.
+- **Built-in Trash & Restore:** 7-day auto-cleaning `/sdcard/DCIM/.tiny_trash/` (ignored by Syncthing via `.stignore`) with full-screen preview, restore to original folder, multi-select restore/delete, and `Empty`.
 
 ## Build
 

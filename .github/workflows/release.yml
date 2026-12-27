@@ -1,0 +1,60 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Build release APK
+        run: gradle assembleRelease --no-daemon --console=plain
+
+      - name: Rename APK
+        id: apk
+        run: |
+          VERSION="${GITHUB_REF_NAME:-dev}"
+          OUT="app/build/outputs/apk/release/tiny-photos-${VERSION}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$OUT"
+          SIZE=$(wc -c < "$OUT")
+          echo "path=$OUT" >> "$GITHUB_OUTPUT"
+          echo "size_kb=$((SIZE / 1024))" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiny-photos-apk
+          path: ${{ steps.apk.outputs.path }}
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: ${{ steps.apk.outputs.path }}
+          body: |
+            Tiny, high-performance, local-first photo & video gallery for Android.
+
+            - **Release APK size:** ~${{ steps.apk.outputs.size_kb }} KB (R8 minified, pure Kotlin + Views)
+            - **Install:** download the `.apk` below on Android 10+ and install.
