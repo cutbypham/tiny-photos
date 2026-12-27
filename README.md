@@ -2,12 +2,23 @@
 
 A tiny, high-performance, local-first photo gallery for Android.
 
-## Goals
+**Release APK size:** ~252 KB (R8 minified, pure Kotlin + Views, only `androidx.recyclerview`).
 
-- **Tiny:** minimal APK footprint, minimal dependencies, zero bloat.
-- **Fast:** instant launch, smooth 60/120fps scrolling, quick thumbnail decoding and caching.
-- **Local-first:** reads directly from device storage with no cloud lock-in, no account, and no telemetry.
-- **Simple:** browse, zoom, swipe, and delete — nothing you don't need.
+## Features
+
+- **River-flow layout:** vertical masonry grid (`StaggeredGridLayoutManager`) preserving natural aspect ratios, toggleable `2` / `3` / `4` columns.
+- **Fast local loading:** `MediaStore` query on a background thread + `ContentResolver.loadThumbnail` + in-memory `LruCache` with scroll cancellation.
+- **Zero-bloat viewer:** horizontal swipe paging (`PagerSnapHelper`), pinch & double-tap zoom, share, delete (`MediaStore.createDeleteRequest`), and hand-off to the system video player.
+- **Pure dark, edge-to-edge UI:** no accounts, no cloud, no telemetry.
+
+## Build
+
+Requires JDK 17, Gradle 8.10+, and Android SDK 35.
+
+```bash
+gradle assembleRelease
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
 
 ## License
 
