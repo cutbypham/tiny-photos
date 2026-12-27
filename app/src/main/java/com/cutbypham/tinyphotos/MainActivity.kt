@@ -47,10 +47,10 @@ class MainActivity : Activity() {
     private lateinit var adapter: RiverAdapter
     private lateinit var recycler: RecyclerView
     private lateinit var layoutManager: StaggeredGridLayoutManager
-    private lateinit var countLabel: TextView
-    private lateinit var searchButton: TextView
+    private lateinit var topContainer: LinearLayout
     private lateinit var searchBar: LinearLayout
     private lateinit var searchInput: EditText
+    private lateinit var clearSearchBtn: TextView
     private lateinit var trashButton: TextView
     private lateinit var header: LinearLayout
     private lateinit var folderScroll: HorizontalScrollView
@@ -257,49 +257,74 @@ class MainActivity : Activity() {
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
-        // Top container: header + folder filter pills
-        val topContainer = LinearLayout(this).apply {
+        // Top container: always-ready search bar + Trash + folder filter pills
+        topContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.argb(230, 0, 0, 0), Color.argb(140, 0, 0, 0), Color.argb(0, 0, 0, 0))
+                intArrayOf(Color.argb(235, 0, 0, 0), Color.argb(150, 0, 0, 0), Color.argb(0, 0, 0, 0))
             )
         }
 
         header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding((16 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (4 * dp).toInt())
+            setPadding((12 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
         }
 
-        header.addView(TextView(this).apply {
-            text = "tiny-photos"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        })
-
-        countLabel = TextView(this).apply {
-            setTextColor(Color.parseColor("#8A8A8A"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding((10 * dp).toInt(), 0, 0, 0)
+        searchBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((12 * dp).toInt(), (4 * dp).toInt(), (6 * dp).toInt(), (4 * dp).toInt())
+            background = GradientDrawable().apply {
+                setColor(Color.argb(225, 22, 22, 24))
+                cornerRadius = 999f
+            }
+            addView(TextView(this@MainActivity).apply {
+                text = "⌕"
+                setTextColor(Color.parseColor("#8A8A8A"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                setPadding(0, 0, (7 * dp).toInt(), 0)
+            })
+            searchInput = EditText(this@MainActivity).apply {
+                hint = "Search .mp4, gif, folder..."
+                setHintTextColor(Color.parseColor("#6B7280"))
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setSingleLine(true)
+                background = null
+                imeOptions = EditorInfo.IME_ACTION_SEARCH
+                setPadding(0, (5 * dp).toInt(), 0, (5 * dp).toInt())
+                addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                    override fun afterTextChanged(s: Editable?) {
+                        searchQuery = s?.toString()?.trim() ?: ""
+                        searchMode = searchQuery.isNotEmpty()
+                        clearSearchBtn.visibility = if (searchMode) View.VISIBLE else View.GONE
+                        if (searchMode) registerBackCallback() else unregisterBackCallback()
+                        applyFilter()
+                    }
+                })
+            }
+            addView(searchInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            clearSearchBtn = TextView(this@MainActivity).apply {
+                text = "×"
+                setTextColor(Color.parseColor("#A1A1AA"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                setPadding((8 * dp).toInt(), (2 * dp).toInt(), (8 * dp).toInt(), (2 * dp).toInt())
+                visibility = View.GONE
+                setOnClickListener { closeSearch() }
+            }
+            addView(clearSearchBtn)
         }
-        header.addView(countLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-        searchButton = TextView(this).apply {
-            text = "⌕"
-            setTextColor(Color.parseColor("#B4B4BC"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-            setPadding((10 * dp).toInt(), (3 * dp).toInt(), (8 * dp).toInt(), (3 * dp).toInt())
-            setOnClickListener { openSearch() }
-        }
-        header.addView(searchButton)
+        header.addView(searchBar, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         trashButton = TextView(this).apply {
             text = "Trash"
             setTextColor(Color.parseColor("#8A8A8A"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding((10 * dp).toInt(), (5 * dp).toInt(), (8 * dp).toInt(), (5 * dp).toInt())
+            setPadding((10 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt())
             setOnClickListener {
                 startActivity(Intent(this@MainActivity, TrashActivity::class.java))
             }
@@ -318,52 +343,6 @@ class MainActivity : Activity() {
             addView(folderRow)
         }
         topContainer.addView(folderScroll)
-
-        // Minimal expandable fuzzy search bar
-        searchBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE
-            setPadding((14 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt())
-            background = GradientDrawable().apply {
-                setColor(Color.argb(235, 24, 24, 27))
-                cornerRadius = 999f
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                val h = (12 * dp).toInt()
-                setMargins(h, (6 * dp).toInt(), h, (8 * dp).toInt())
-            }
-            addView(TextView(this@MainActivity).apply {
-                text = "⌕"
-                setTextColor(Color.parseColor("#8A8A8A"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-                setPadding(0, 0, (8 * dp).toInt(), 0)
-            })
-            searchInput = EditText(this@MainActivity).apply {
-                hint = "Search name, .mp4, gif, folder..."
-                setHintTextColor(Color.parseColor("#6B7280"))
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                setSingleLine(true)
-                background = null
-                imeOptions = EditorInfo.IME_ACTION_SEARCH
-                setPadding(0, (6 * dp).toInt(), 0, (6 * dp).toInt())
-                addTextChangedListener(object : TextWatcher {
-                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-                    override fun afterTextChanged(s: Editable?) {
-                        searchQuery = s?.toString()?.trim() ?: ""
-                        applyFilter()
-                    }
-                })
-            }
-            addView(searchInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(makeChip("×", dp) { closeSearch() })
-        }
-        topContainer.addView(searchBar)
 
         root.addView(topContainer, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
@@ -538,9 +517,10 @@ class MainActivity : Activity() {
             } else {
                 @Suppress("DEPRECATION") insets.systemWindowInsetBottom
             }
-            header.setPadding((16 * dp).toInt(), top + (10 * dp).toInt(), (12 * dp).toInt(), (4 * dp).toInt())
+            topContainer.setPadding(0, top, 0, 0)
+            header.setPadding((12 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
             selBar.setPadding((12 * dp).toInt(), top + (8 * dp).toInt(), (10 * dp).toInt(), (14 * dp).toInt())
-            recycler.setPadding(gapPx / 2, top + (84 * dp).toInt(), gapPx / 2, bottom + (16 * dp).toInt())
+            recycler.setPadding(gapPx / 2, top + (88 * dp).toInt(), gapPx / 2, bottom + (16 * dp).toInt())
             insets
         }
 
@@ -617,26 +597,14 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun openSearch() {
-        searchMode = true
-        header.visibility = View.GONE
-        folderScroll.visibility = View.GONE
-        searchBar.visibility = View.VISIBLE
-        registerBackCallback()
-        searchInput.requestFocus()
-        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
-        imm?.showSoftInput(searchInput, InputMethodManager.SHOW_IMPLICIT)
-    }
-
     private fun closeSearch() {
         searchMode = false
         searchQuery = ""
         searchInput.setText("")
+        searchInput.clearFocus()
         val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.hideSoftInputFromWindow(searchInput.windowToken, 0)
-        searchBar.visibility = View.GONE
-        header.visibility = View.VISIBLE
-        if (folderRow.childCount > 1) folderScroll.visibility = View.VISIBLE
+        clearSearchBtn.visibility = View.GONE
         unregisterBackCallback()
         applyFilter()
     }
@@ -840,21 +808,19 @@ class MainActivity : Activity() {
         val filtered = if (searchQuery.isEmpty()) {
             baseFiltered
         } else {
-            baseFiltered.mapNotNull { item ->
+            baseFiltered.filter { item ->
                 val name = item.filePath.substringAfterLast('/', "")
                 val dateLabel = monthFmt.format(Date(item.dateTakenMs))
                 val kind = if (item.isVideo) "video" else "photo"
                 val haystack = "$name ${item.folderPath} ${item.mimeType} $dateLabel $kind"
-                val score = fuzzyMatchScore(haystack, searchQuery)
-                if (score >= 0) item to score else null
-            }.sortedByDescending { it.second }.map { it.first }
+                fuzzyMatchScore(haystack, searchQuery) >= 0
+            }.sortedByDescending { it.dateTakenMs }
         }
         val sig = filtered.fold(filtered.size * 31) { acc, it ->
             acc * 31 + it.id.hashCode() + (it.dateTakenMs / 60_000L).hashCode()
         } + searchQuery.hashCode()
         visibleMedia = filtered
         MediaStoreRepo.items = filtered
-        countLabel.text = if (filtered.isEmpty()) "" else "${filtered.size}"
         trashButton.text = if (lastTrashCount > 0) "Trash · $lastTrashCount" else "Trash"
         if (sig != lastFilterSignature) {
             lastFilterSignature = sig
@@ -1072,7 +1038,6 @@ class MainActivity : Activity() {
         emptyTitle.text = "Need photo access to show your river."
         emptyButton.visibility = View.VISIBLE
         recycler.visibility = View.GONE
-        countLabel.text = ""
     }
 
     private fun reloadMedia() {
