@@ -604,7 +604,7 @@ class MainActivity : Activity() {
         val usePrefs = getSharedPreferences("tiny_folder_uses", MODE_PRIVATE)
         val counts = allItems
             .map { it.folderPath.substringAfterLast('/', it.folderPath) }
-            .filter { it.isNotEmpty() }
+            .filter { it.isNotEmpty() && !it.equals("dcim", ignoreCase = true) }
             .groupingBy { it }
             .eachCount()
 
