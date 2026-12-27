@@ -11,9 +11,11 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import java.io.File
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -230,6 +232,23 @@ class MainActivity : Activity() {
 
         contentResolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer)
         contentResolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer)
+        cleanupOldTrash()
+    }
+
+    private fun cleanupOldTrash() {
+        queryPool.execute {
+            try {
+                val trashDir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM),
+                    ".tiny_trash"
+                )
+                if (!trashDir.isDirectory) return@execute
+                val cutoff = System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L
+                trashDir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.lastModified() < cutoff) f.delete()
+                }
+            } catch (_: Throwable) {}
+        }
     }
 
     override fun onResume() {

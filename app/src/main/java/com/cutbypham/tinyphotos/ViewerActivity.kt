@@ -7,6 +7,8 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import java.io.File
 import android.util.TypedValue
@@ -36,8 +38,14 @@ class ViewerActivity : Activity() {
     private lateinit var topBar: LinearLayout
     private lateinit var infoText: TextView
     private lateinit var pathText: TextView
+    private lateinit var undoBar: LinearLayout
     private lateinit var pagerAdapter: PagerAdapter
     private var activeVideoView: VideoView? = null
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var pendingTrashItem: MediaItem? = null
+    private var pendingTrashIndex = -1
+    private val commitTrashRunnable = Runnable { commitPendingTrash() }
 
     private var items: MutableList<MediaItem> = mutableListOf()
     private var currentIndex = 0
@@ -140,6 +148,35 @@ class ViewerActivity : Activity() {
             Gravity.TOP
         ))
 
+        // Floating 4-second Undo pill
+        undoBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding((16 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+            background = GradientDrawable().apply {
+                setColor(Color.argb(235, 28, 28, 30))
+                cornerRadius = 999f
+            }
+            addView(TextView(this@ViewerActivity).apply {
+                text = "Moved to trash"
+                setTextColor(Color.parseColor("#E5E5E5"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            })
+            addView(TextView(this@ViewerActivity).apply {
+                text = "Undo"
+                setTextColor(Color.parseColor("#38BDF8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setPadding((14 * dp).toInt(), (2 * dp).toInt(), (4 * dp).toInt(), (2 * dp).toInt())
+                setOnClickListener { undoPendingTrash() }
+            })
+        }
+        root.addView(undoBar, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply { bottomMargin = (42 * dp).toInt() })
+
         root.setOnApplyWindowInsetsListener { _, insets ->
             val top = if (Build.VERSION.SDK_INT >= 30) {
                 insets.getInsets(WindowInsets.Type.statusBars()).top
@@ -157,10 +194,13 @@ class ViewerActivity : Activity() {
 
     override fun onPause() {
         activeVideoView?.pause()
+        commitPendingTrash()
         super.onPause()
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(commitTrashRunnable)
+        commitPendingTrash()
         stopActiveVideo()
         loader.shutdown()
         super.onDestroy()
@@ -244,24 +284,30 @@ class ViewerActivity : Activity() {
 
     private fun deleteCurrent() {
         val item = items.getOrNull(currentIndex) ?: return
-        pendingDeleteIndex = currentIndex
 
-        // Instant one-tap delete when All Files Access is granted (zero confirmation dialog)
+        // Fast Undo pill + 7-day .tiny_trash folder when All Files Access is granted
         if (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) {
-            val deleted = try {
-                val fileOk = item.filePath.isNotEmpty() && File(item.filePath).let { it.exists() && it.delete() }
-                val resolverRows = try { contentResolver.delete(item.uri, null, null) } catch (_: Throwable) { 0 }
-                fileOk || resolverRows > 0
-            } catch (_: Throwable) {
-                false
+            commitPendingTrash()
+            stopActiveVideo()
+            pendingTrashItem = item
+            pendingTrashIndex = currentIndex
+            items.removeAt(currentIndex)
+            MediaStoreRepo.items = items.toList()
+            pagerAdapter.notifyItemRemoved(currentIndex)
+            if (items.isNotEmpty()) {
+                currentIndex = currentIndex.coerceAtMost(items.lastIndex)
+                updateHeader()
+            } else {
+                infoText.text = ""
+                pathText.text = ""
             }
-            if (deleted) {
-                stopActiveVideo()
-                onItemDeleted(pendingDeleteIndex)
-                return
-            }
+            undoBar.visibility = View.VISIBLE
+            handler.removeCallbacks(commitTrashRunnable)
+            handler.postDelayed(commitTrashRunnable, 4000L)
+            return
         }
 
+        pendingDeleteIndex = currentIndex
         if (Build.VERSION.SDK_INT >= 30) {
             val pi = MediaStore.createDeleteRequest(contentResolver, listOf(item.uri))
             startIntentSenderForResult(pi.intentSender, REQ_DELETE, null, 0, 0, 0)
@@ -273,6 +319,60 @@ class ViewerActivity : Activity() {
             } catch (_: Throwable) {
                 Toast.makeText(this, "Could not delete", Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    private fun undoPendingTrash() {
+        val item = pendingTrashItem ?: return
+        val idx = pendingTrashIndex.coerceIn(0, items.size)
+        handler.removeCallbacks(commitTrashRunnable)
+        pendingTrashItem = null
+        pendingTrashIndex = -1
+        undoBar.visibility = View.GONE
+
+        items.add(idx, item)
+        MediaStoreRepo.items = items.toList()
+        pagerAdapter.notifyItemInserted(idx)
+        currentIndex = idx
+        recycler.scrollToPosition(idx)
+        updateHeader()
+    }
+
+    private fun commitPendingTrash() {
+        val item = pendingTrashItem ?: return
+        handler.removeCallbacks(commitTrashRunnable)
+        pendingTrashItem = null
+        pendingTrashIndex = -1
+        undoBar.visibility = View.GONE
+
+        moveToTinyTrash(item)
+        if (items.isEmpty() && !isFinishing && !isDestroyed) {
+            finish()
+        }
+    }
+
+    private fun moveToTinyTrash(item: MediaItem) {
+        try {
+            val src = if (item.filePath.isNotEmpty()) File(item.filePath) else null
+            if (src != null && src.exists()) {
+                val trashDir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM),
+                    ".tiny_trash"
+                )
+                if (!trashDir.exists()) trashDir.mkdirs()
+                val dest = File(trashDir, "${System.currentTimeMillis()}_${src.name}")
+                val moved = src.renameTo(dest)
+                if (moved) {
+                    dest.setLastModified(System.currentTimeMillis())
+                } else {
+                    src.delete()
+                }
+            }
+            try {
+                contentResolver.delete(item.uri, null, null)
+            } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+            Toast.makeText(this, "Could not move to trash", Toast.LENGTH_SHORT).show()
         }
     }
 
