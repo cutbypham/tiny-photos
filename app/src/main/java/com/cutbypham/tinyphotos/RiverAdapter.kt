@@ -4,6 +4,7 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -12,16 +13,21 @@ import androidx.recyclerview.widget.RecyclerView
 
 class RiverAdapter(
     private val loader: ThumbLoader,
-    private val onClick: (position: Int) -> Unit
+    private val onClick: (position: Int) -> Unit,
+    private val onLongClick: (position: Int) -> Unit
 ) : RecyclerView.Adapter<RiverAdapter.TileHolder>() {
 
     var items: List<MediaItem> = emptyList()
     var columnWidthPx: Int = 360
+    val selectedIds: MutableSet<Long> = HashSet()
+    var selectionMode: Boolean = false
 
     class TileHolder(
         val root: FrameLayout,
         val image: ImageView,
-        val badge: TextView
+        val badge: TextView,
+        val scrim: View,
+        val check: TextView
     ) : RecyclerView.ViewHolder(root)
 
     override fun getItemCount(): Int = items.size
@@ -65,10 +71,49 @@ class RiverAdapter(
         }
         root.addView(badge)
 
-        return TileHolder(root, image, badge).also { holder ->
+        val scrim = View(ctx).apply {
+            setBackgroundColor(Color.argb(95, 0, 0, 0))
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        root.addView(scrim)
+
+        val checkSize = (22 * dp).toInt()
+        val check = TextView(ctx).apply {
+            text = "✓"
+            setTextColor(Color.BLACK)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#38BDF8"))
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                checkSize,
+                checkSize,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                val m = (6 * dp).toInt()
+                setMargins(m, m, m, m)
+            }
+        }
+        root.addView(check)
+
+        return TileHolder(root, image, badge, scrim, check).also { holder ->
             root.setOnClickListener {
                 val pos = holder.bindingAdapterPosition
                 if (pos != RecyclerView.NO_POSITION) onClick(pos)
+            }
+            root.setOnLongClickListener {
+                val pos = holder.bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) {
+                    onLongClick(pos)
+                    true
+                } else false
             }
         }
     }
@@ -89,6 +134,10 @@ class RiverAdapter(
         } else {
             holder.badge.visibility = TextView.GONE
         }
+
+        val isSelected = selectionMode && selectedIds.contains(item.id)
+        holder.scrim.visibility = if (isSelected) View.VISIBLE else View.GONE
+        holder.check.visibility = if (isSelected) View.VISIBLE else View.GONE
 
         loader.loadThumb(holder.image, item, columnWidthPx)
     }

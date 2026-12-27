@@ -25,6 +25,7 @@ import android.view.WindowInsets
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.StaggeredGridLayoutManager
 import java.util.concurrent.Executors
@@ -37,6 +38,9 @@ class MainActivity : Activity() {
     private lateinit var layoutManager: StaggeredGridLayoutManager
     private lateinit var countLabel: TextView
     private lateinit var trashButton: TextView
+    private lateinit var header: LinearLayout
+    private lateinit var selBar: LinearLayout
+    private lateinit var selCountLabel: TextView
     private lateinit var emptyView: LinearLayout
     private lateinit var emptyTitle: TextView
     private lateinit var emptyButton: TextView
@@ -97,10 +101,23 @@ class MainActivity : Activity() {
             gapStrategy = StaggeredGridLayoutManager.GAP_HANDLING_MOVE_ITEMS_BETWEEN_SPANS
         }
 
-        adapter = RiverAdapter(loader) { pos ->
-            val intent = Intent(this, ViewerActivity::class.java).putExtra("index", pos)
-            startActivity(intent)
-        }
+        adapter = RiverAdapter(
+            loader = loader,
+            onClick = { pos ->
+                if (adapter.selectionMode) {
+                    toggleSelection(pos)
+                } else {
+                    val intent = Intent(this, ViewerActivity::class.java).putExtra("index", pos)
+                    startActivity(intent)
+                }
+            },
+            onLongClick = { pos ->
+                if (!adapter.selectionMode) {
+                    adapter.selectionMode = true
+                }
+                toggleSelection(pos)
+            }
+        )
 
         recycler = RecyclerView(this).apply {
             layoutManager = this@MainActivity.layoutManager
@@ -137,7 +154,7 @@ class MainActivity : Activity() {
         ))
 
         // Minimal translucent floating top bar
-        val header = LinearLayout(this).apply {
+        header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding((16 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
@@ -174,6 +191,45 @@ class MainActivity : Activity() {
         header.addView(trashButton)
 
         root.addView(header, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP
+        ))
+
+        // Selection mode action bar (replaces header while multi-selecting)
+        selBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt())
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.argb(235, 0, 0, 0), Color.argb(0, 0, 0, 0))
+            )
+            addView(makeChip("×", dp) { exitSelection() })
+            selCountLabel = TextView(this@MainActivity).apply {
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding((12 * dp).toInt(), 0, (8 * dp).toInt(), 0)
+            }
+            addView(selCountLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(makeChip("All", dp) { toggleSelectAll() })
+            addView(makeChip("Share", dp) { shareSelected() }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = (6 * dp).toInt() }
+            })
+            addView(makeChip("Delete", dp) { deleteSelected() }.apply {
+                setTextColor(Color.parseColor("#FF6B6B"))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = (6 * dp).toInt() }
+            })
+        }
+        root.addView(selBar, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.TOP
@@ -228,6 +284,7 @@ class MainActivity : Activity() {
                 @Suppress("DEPRECATION") insets.systemWindowInsetBottom
             }
             header.setPadding((16 * dp).toInt(), top + (10 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt())
+            selBar.setPadding((12 * dp).toInt(), top + (8 * dp).toInt(), (10 * dp).toInt(), (14 * dp).toInt())
             recycler.setPadding(gapPx / 2, top + (52 * dp).toInt(), gapPx / 2, bottom + (16 * dp).toInt())
             insets
         }
@@ -265,6 +322,102 @@ class MainActivity : Activity() {
         queryPool.shutdownNow()
         loader.shutdown()
         super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (adapter.selectionMode) {
+            exitSelection()
+        } else {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+        }
+    }
+
+    private fun makeChip(label: String, dp: Float, onClick: () -> Unit): TextView =
+        TextView(this).apply {
+            text = label
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
+            background = GradientDrawable().apply {
+                setColor(Color.argb(170, 32, 32, 32))
+                cornerRadius = 999f
+            }
+            setOnClickListener { onClick() }
+        }
+
+    private fun toggleSelection(pos: Int) {
+        val item = adapter.items.getOrNull(pos) ?: return
+        if (!adapter.selectedIds.add(item.id)) {
+            adapter.selectedIds.remove(item.id)
+        }
+        if (adapter.selectedIds.isEmpty()) {
+            exitSelection()
+        } else {
+            updateSelectionBar()
+            adapter.notifyItemChanged(pos)
+        }
+    }
+
+    private fun toggleSelectAll() {
+        if (adapter.selectedIds.size == adapter.items.size) {
+            adapter.selectedIds.clear()
+            exitSelection()
+        } else {
+            adapter.selectedIds.clear()
+            adapter.items.forEach { adapter.selectedIds.add(it.id) }
+            updateSelectionBar()
+            adapter.notifyDataSetChanged()
+        }
+    }
+
+    private fun exitSelection() {
+        adapter.selectionMode = false
+        adapter.selectedIds.clear()
+        selBar.visibility = View.GONE
+        header.visibility = View.VISIBLE
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun updateSelectionBar() {
+        header.visibility = View.GONE
+        selBar.visibility = View.VISIBLE
+        selCountLabel.text = "${adapter.selectedIds.size} selected"
+    }
+
+    private fun selectedItems(): List<MediaItem> =
+        adapter.items.filter { adapter.selectedIds.contains(it.id) }
+
+    private fun shareSelected() {
+        val chosen = selectedItems()
+        if (chosen.isEmpty()) return
+        val uris = ArrayList(chosen.map { it.uri })
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = if (chosen.all { !it.isVideo }) "image/*"
+            else if (chosen.all { it.isVideo }) "video/*"
+            else "*/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(intent, "Share ${chosen.size}"))
+    }
+
+    private fun deleteSelected() {
+        val chosen = selectedItems()
+        if (chosen.isEmpty()) return
+        exitSelection()
+        queryPool.execute {
+            var count = 0
+            chosen.forEach { item ->
+                if (TrashStore.moveToTrash(this, item)) count++
+            }
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                Toast.makeText(this, "Moved $count to trash", Toast.LENGTH_SHORT).show()
+                reloadMedia()
+            }
+        }
     }
 
     private fun setColumns(newCount: Int) {
