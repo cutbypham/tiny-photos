@@ -3,7 +3,9 @@ package com.cutbypham.tinyphotos
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.SurfaceTexture
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -15,16 +17,16 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.MediaController
 import android.widget.TextView
 import android.widget.Toast
-import android.widget.VideoView
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -47,7 +49,8 @@ class ViewerActivity : Activity() {
     private lateinit var detailText: TextView
     private lateinit var drawActionBtn: TextView
     private lateinit var pagerAdapter: PagerAdapter
-    private var activeVideoView: VideoView? = null
+    private var activePlayer: MediaPlayer? = null
+    private var activeTexture: TextureView? = null
     private var sheetVisible = false
     private var backCallback: OnBackInvokedCallback? = null
 
@@ -239,7 +242,7 @@ class ViewerActivity : Activity() {
     }
 
     override fun onPause() {
-        activeVideoView?.pause()
+        try { activePlayer?.pause() } catch (_: Throwable) {}
         super.onPause()
     }
 
@@ -271,13 +274,21 @@ class ViewerActivity : Activity() {
     }
 
     private fun stopActiveVideo() {
-        activeVideoView?.let { v ->
-            try {
-                v.stopPlayback()
-            } catch (_: Throwable) {}
-            v.visibility = View.GONE
+        try {
+            activePlayer?.stop()
+        } catch (_: Throwable) {}
+        try {
+            activePlayer?.release()
+        } catch (_: Throwable) {}
+        activePlayer = null
+        activeTexture?.let { t ->
+            t.scaleX = 1f
+            t.scaleY = 1f
+            t.translationX = 0f
+            t.translationY = 0f
+            t.visibility = View.GONE
         }
-        activeVideoView = null
+        activeTexture = null
     }
 
     private fun makeActionChip(label: String, dp: Float, onClick: () -> Unit): TextView =
@@ -389,26 +400,64 @@ class ViewerActivity : Activity() {
     private fun playInlineVideo(holder: PagerAdapter.PageHolder, item: MediaItem) {
         stopActiveVideo()
         holder.playBadge.visibility = View.GONE
-        holder.videoView.visibility = View.VISIBLE
-        val controller = MediaController(this).apply {
-            setAnchorView(holder.container)
+        holder.textureView.visibility = View.VISIBLE
+        holder.textureView.scaleX = 1f
+        holder.textureView.scaleY = 1f
+        holder.textureView.translationX = 0f
+        holder.textureView.translationY = 0f
+        activeTexture = holder.textureView
+
+        fun startWithSurface(st: SurfaceTexture) {
+            val mp = MediaPlayer()
+            try {
+                mp.setSurface(Surface(st))
+                mp.setDataSource(this, item.uri)
+                mp.setOnVideoSizeChangedListener { _, vw, vh ->
+                    if (vw > 0 && vh > 0 && holder.container.width > 0 && holder.container.height > 0) {
+                        val cw = holder.container.width.toFloat()
+                        val ch = holder.container.height.toFloat()
+                        val scale = minOf(cw / vw, ch / vh)
+                        val lp = holder.textureView.layoutParams as FrameLayout.LayoutParams
+                        lp.width = (vw * scale).toInt()
+                        lp.height = (vh * scale).toInt()
+                        lp.gravity = Gravity.CENTER
+                        holder.textureView.layoutParams = lp
+                    }
+                }
+                mp.setOnPreparedListener { it.start() }
+                mp.setOnCompletionListener {
+                    holder.playBadge.visibility = View.VISIBLE
+                }
+                mp.setOnErrorListener { _, _, _ ->
+                    stopActiveVideo()
+                    holder.playBadge.visibility = View.VISIBLE
+                    Toast.makeText(this, "Cannot play this video format", Toast.LENGTH_SHORT).show()
+                    true
+                }
+                mp.prepareAsync()
+                activePlayer = mp
+            } catch (_: Throwable) {
+                try { mp.release() } catch (_: Throwable) {}
+                stopActiveVideo()
+                holder.playBadge.visibility = View.VISIBLE
+                Toast.makeText(this, "Cannot play this video format", Toast.LENGTH_SHORT).show()
+            }
         }
-        holder.videoView.setMediaController(controller)
-        holder.videoView.setVideoURI(item.uri)
-        holder.videoView.setOnPreparedListener { mp ->
-            mp.isLooping = false
-            holder.videoView.start()
+
+        if (holder.textureView.isAvailable && holder.textureView.surfaceTexture != null) {
+            startWithSurface(holder.textureView.surfaceTexture!!)
+        } else {
+            holder.textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(surface: SurfaceTexture, w: Int, h: Int) {
+                    if (activeTexture === holder.textureView && activePlayer == null) {
+                        startWithSurface(surface)
+                    }
+                }
+                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, w: Int, h: Int) {}
+                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true
+                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+            }
         }
-        holder.videoView.setOnCompletionListener {
-            holder.playBadge.visibility = View.VISIBLE
-        }
-        holder.videoView.setOnErrorListener { _, _, _ ->
-            holder.videoView.visibility = View.GONE
-            holder.playBadge.visibility = View.VISIBLE
-            Toast.makeText(this, "Cannot play this video format", Toast.LENGTH_SHORT).show()
-            true
-        }
-        activeVideoView = holder.videoView
     }
 
     private fun deleteCurrent() {
@@ -466,7 +515,7 @@ class ViewerActivity : Activity() {
         inner class PageHolder(
             val container: FrameLayout,
             val image: ZoomableImageView,
-            val videoView: VideoView,
+            val textureView: TextureView,
             val playBadge: TextView
         ) : RecyclerView.ViewHolder(container)
 
@@ -502,7 +551,7 @@ class ViewerActivity : Activity() {
 
             val touchSlop = ViewConfiguration.get(parent.context).scaledTouchSlop
             val dismissPx = 52f * dp
-            val videoView = VideoView(parent.context).apply {
+            val textureView = TextureView(parent.context).apply {
                 visibility = View.GONE
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
@@ -542,6 +591,18 @@ class ViewerActivity : Activity() {
                 val doubleTapDetector = GestureDetector(
                     parent.context,
                     object : GestureDetector.SimpleOnGestureListener() {
+                        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                            val mp = activePlayer
+                            if (mp != null && activeTexture === this@apply) {
+                                try {
+                                    if (mp.isPlaying) mp.pause() else mp.start()
+                                } catch (_: Throwable) {}
+                            } else {
+                                toggleChrome()
+                            }
+                            return true
+                        }
+
                         override fun onDoubleTap(e: MotionEvent): Boolean {
                             if (curScale > 1.05f) {
                                 curScale = 1f
@@ -623,10 +684,10 @@ class ViewerActivity : Activity() {
                             v.parent?.requestDisallowInterceptTouchEvent(false)
                         }
                     }
-                    false
+                    true
                 }
             }
-            container.addView(videoView)
+            container.addView(textureView)
 
             val playBadge = TextView(parent.context).apply {
                 text = "▶"
@@ -642,7 +703,7 @@ class ViewerActivity : Activity() {
             }
             container.addView(playBadge)
 
-            return PageHolder(container, image, videoView, playBadge)
+            return PageHolder(container, image, textureView, playBadge)
         }
 
         override fun onBindViewHolder(holder: PageHolder, position: Int) {
@@ -653,12 +714,12 @@ class ViewerActivity : Activity() {
             ).coerceAtMost(2048)
 
             holder.image.resetZoom()
-            holder.videoView.scaleX = 1f
-            holder.videoView.scaleY = 1f
-            holder.videoView.translationX = 0f
-            holder.videoView.translationY = 0f
-            holder.videoView.visibility = View.GONE
-            try { holder.videoView.stopPlayback() } catch (_: Throwable) {}
+            holder.textureView.scaleX = 1f
+            holder.textureView.scaleY = 1f
+            holder.textureView.translationX = 0f
+            holder.textureView.translationY = 0f
+            holder.textureView.visibility = View.GONE
+            if (activeTexture === holder.textureView) stopActiveVideo()
             loader.loadFull(holder.image, item, maxDim)
 
             if (item.isVideo) {
@@ -671,9 +732,8 @@ class ViewerActivity : Activity() {
         }
 
         override fun onViewRecycled(holder: PageHolder) {
-            if (activeVideoView === holder.videoView) activeVideoView = null
-            try { holder.videoView.stopPlayback() } catch (_: Throwable) {}
-            holder.videoView.visibility = View.GONE
+            if (activeTexture === holder.textureView) stopActiveVideo()
+            holder.textureView.visibility = View.GONE
             loader.cancel(holder.image)
             holder.image.setImageBitmap(null)
         }
