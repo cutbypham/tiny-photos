@@ -14,8 +14,10 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.MediaController
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.VideoView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
@@ -32,6 +34,7 @@ class ViewerActivity : Activity() {
     private lateinit var topBar: LinearLayout
     private lateinit var infoText: TextView
     private lateinit var pagerAdapter: PagerAdapter
+    private var activeVideoView: VideoView? = null
 
     private var items: MutableList<MediaItem> = mutableListOf()
     private var currentIndex = 0
@@ -74,6 +77,7 @@ class ViewerActivity : Activity() {
                 if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                     val pos = layoutManager.findFirstCompletelyVisibleItemPosition()
                     if (pos != RecyclerView.NO_POSITION) {
+                        if (pos != currentIndex) stopActiveVideo()
                         currentIndex = pos
                         updateHeader()
                     }
@@ -138,9 +142,25 @@ class ViewerActivity : Activity() {
         updateHeader()
     }
 
+    override fun onPause() {
+        activeVideoView?.pause()
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        stopActiveVideo()
         loader.shutdown()
         super.onDestroy()
+    }
+
+    private fun stopActiveVideo() {
+        activeVideoView?.let { v ->
+            try {
+                v.stopPlayback()
+            } catch (_: Throwable) {}
+            v.visibility = View.GONE
+        }
+        activeVideoView = null
     }
 
     private fun makeActionChip(label: String, dp: Float, onClick: () -> Unit): TextView =
@@ -178,16 +198,29 @@ class ViewerActivity : Activity() {
         startActivity(Intent.createChooser(intent, "Share"))
     }
 
-    private fun openVideo(item: MediaItem) {
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(item.uri, item.mimeType)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    private fun playInlineVideo(holder: PagerAdapter.PageHolder, item: MediaItem) {
+        stopActiveVideo()
+        holder.playBadge.visibility = View.GONE
+        holder.videoView.visibility = View.VISIBLE
+        val controller = MediaController(this).apply {
+            setAnchorView(holder.container)
         }
-        try {
-            startActivity(intent)
-        } catch (_: Throwable) {
-            Toast.makeText(this, "No video player found", Toast.LENGTH_SHORT).show()
+        holder.videoView.setMediaController(controller)
+        holder.videoView.setVideoURI(item.uri)
+        holder.videoView.setOnPreparedListener { mp ->
+            mp.isLooping = false
+            holder.videoView.start()
         }
+        holder.videoView.setOnCompletionListener {
+            holder.playBadge.visibility = View.VISIBLE
+        }
+        holder.videoView.setOnErrorListener { _, _, _ ->
+            holder.videoView.visibility = View.GONE
+            holder.playBadge.visibility = View.VISIBLE
+            Toast.makeText(this, "Cannot play this video format", Toast.LENGTH_SHORT).show()
+            true
+        }
+        activeVideoView = holder.videoView
     }
 
     private fun deleteCurrent() {
@@ -229,6 +262,7 @@ class ViewerActivity : Activity() {
         inner class PageHolder(
             val container: FrameLayout,
             val image: ZoomableImageView,
+            val videoView: VideoView,
             val playBadge: TextView
         ) : RecyclerView.ViewHolder(container)
 
@@ -261,6 +295,16 @@ class ViewerActivity : Activity() {
             }
             container.addView(image)
 
+            val videoView = VideoView(parent.context).apply {
+                visibility = View.GONE
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER
+                )
+            }
+            container.addView(videoView)
+
             val playBadge = TextView(parent.context).apply {
                 text = "▶"
                 setTextColor(Color.WHITE)
@@ -275,7 +319,7 @@ class ViewerActivity : Activity() {
             }
             container.addView(playBadge)
 
-            return PageHolder(container, image, playBadge)
+            return PageHolder(container, image, videoView, playBadge)
         }
 
         override fun onBindViewHolder(holder: PageHolder, position: Int) {
@@ -286,11 +330,13 @@ class ViewerActivity : Activity() {
             ).coerceAtMost(2048)
 
             holder.image.resetZoom()
+            holder.videoView.visibility = View.GONE
+            try { holder.videoView.stopPlayback() } catch (_: Throwable) {}
             loader.loadFull(holder.image, item, maxDim)
 
             if (item.isVideo) {
                 holder.playBadge.visibility = View.VISIBLE
-                holder.playBadge.setOnClickListener { openVideo(item) }
+                holder.playBadge.setOnClickListener { playInlineVideo(holder, item) }
             } else {
                 holder.playBadge.visibility = View.GONE
                 holder.playBadge.setOnClickListener(null)
@@ -298,6 +344,9 @@ class ViewerActivity : Activity() {
         }
 
         override fun onViewRecycled(holder: PageHolder) {
+            if (activeVideoView === holder.videoView) activeVideoView = null
+            try { holder.videoView.stopPlayback() } catch (_: Throwable) {}
+            holder.videoView.visibility = View.GONE
             loader.cancel(holder.image)
             holder.image.setImageBitmap(null)
         }
