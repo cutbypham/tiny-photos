@@ -6,7 +6,9 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.MediaStore
+import java.io.File
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -243,12 +245,30 @@ class ViewerActivity : Activity() {
     private fun deleteCurrent() {
         val item = items.getOrNull(currentIndex) ?: return
         pendingDeleteIndex = currentIndex
+
+        // Instant one-tap delete when All Files Access is granted (zero confirmation dialog)
+        if (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) {
+            val deleted = try {
+                val fileOk = item.filePath.isNotEmpty() && File(item.filePath).let { it.exists() && it.delete() }
+                val resolverRows = try { contentResolver.delete(item.uri, null, null) } catch (_: Throwable) { 0 }
+                fileOk || resolverRows > 0
+            } catch (_: Throwable) {
+                false
+            }
+            if (deleted) {
+                stopActiveVideo()
+                onItemDeleted(pendingDeleteIndex)
+                return
+            }
+        }
+
         if (Build.VERSION.SDK_INT >= 30) {
             val pi = MediaStore.createDeleteRequest(contentResolver, listOf(item.uri))
             startIntentSenderForResult(pi.intentSender, REQ_DELETE, null, 0, 0, 0)
         } else {
             try {
                 contentResolver.delete(item.uri, null, null)
+                stopActiveVideo()
                 onItemDeleted(pendingDeleteIndex)
             } catch (_: Throwable) {
                 Toast.makeText(this, "Could not delete", Toast.LENGTH_SHORT).show()

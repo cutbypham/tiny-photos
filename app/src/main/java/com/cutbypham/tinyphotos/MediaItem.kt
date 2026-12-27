@@ -15,7 +15,8 @@ data class MediaItem(
     val width: Int,
     val height: Int,
     val durationMs: Long,
-    val folderPath: String
+    val folderPath: String,
+    val filePath: String
 ) {
     /** Height / Width ratio clamped so extreme panoramas/screenshots keep the river flowing smoothly. */
     val heightRatio: Float
@@ -77,6 +78,7 @@ object MediaStoreRepo {
                 MediaStore.MediaColumns.HEIGHT,
                 MediaStore.MediaColumns.ORIENTATION,
                 MediaStore.MediaColumns.RELATIVE_PATH,
+                MediaStore.MediaColumns.DATA,
                 MediaStore.Video.VideoColumns.DURATION
             )
         } else {
@@ -89,7 +91,8 @@ object MediaStoreRepo {
                 MediaStore.MediaColumns.WIDTH,
                 MediaStore.MediaColumns.HEIGHT,
                 MediaStore.MediaColumns.ORIENTATION,
-                MediaStore.MediaColumns.RELATIVE_PATH
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                MediaStore.MediaColumns.DATA
             )
         }
 
@@ -109,6 +112,7 @@ object MediaStoreRepo {
             val hIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT)
             val oIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.ORIENTATION)
             val relIdx = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+            val dataIdx = c.getColumnIndex(MediaStore.MediaColumns.DATA)
             val durIdx = if (isVideo) c.getColumnIndex(MediaStore.Video.VideoColumns.DURATION) else -1
 
             while (c.moveToNext()) {
@@ -132,8 +136,9 @@ object MediaStoreRepo {
                 val relPath = if (relIdx >= 0 && !c.isNull(relIdx)) {
                     c.getString(relIdx).trimEnd('/')
                 } else ""
+                val filePath = if (dataIdx >= 0 && !c.isNull(dataIdx)) c.getString(dataIdx) else ""
                 val uri = ContentUris.withAppendedId(collection, id)
-                out.add(MediaItem(id, uri, mime, isVideo, rawDateMs, w, h, duration, relPath))
+                out.add(MediaItem(id, uri, mime, isVideo, rawDateMs, w, h, duration, relPath, filePath))
             }
         }
     }
