@@ -34,7 +34,6 @@ class MainActivity : Activity() {
     private lateinit var recycler: RecyclerView
     private lateinit var layoutManager: StaggeredGridLayoutManager
     private lateinit var countLabel: TextView
-    private lateinit var colsButton: TextView
     private lateinit var emptyView: LinearLayout
     private lateinit var emptyTitle: TextView
     private lateinit var emptyButton: TextView
@@ -160,19 +159,6 @@ class MainActivity : Activity() {
         }
         header.addView(countLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        colsButton = TextView(this).apply {
-            text = "${spanCount}col"
-            setTextColor(Color.parseColor("#E5E5E5"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding((10 * dp).toInt(), (5 * dp).toInt(), (10 * dp).toInt(), (5 * dp).toInt())
-            background = GradientDrawable().apply {
-                setColor(Color.argb(140, 38, 38, 38))
-                cornerRadius = 999f
-            }
-            setOnClickListener { cycleColumns() }
-        }
-        header.addView(colsButton)
-
         root.addView(header, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -258,23 +244,11 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun cycleColumns() {
-        val next = when (spanCount) {
-            1 -> 2
-            2 -> 3
-            3 -> 4
-            4 -> 5
-            else -> 2
-        }
-        setColumns(next)
-    }
-
     private fun setColumns(newCount: Int) {
         val clamped = newCount.coerceIn(1, 5)
         if (clamped == spanCount) return
         spanCount = clamped
         getSharedPreferences("tiny_prefs", MODE_PRIVATE).edit().putInt("cols", spanCount).apply()
-        colsButton.text = "${spanCount}col"
         layoutManager.spanCount = spanCount
         updateColumnWidth()
         adapter.notifyDataSetChanged()
