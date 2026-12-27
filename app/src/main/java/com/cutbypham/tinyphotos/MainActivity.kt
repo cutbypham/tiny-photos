@@ -77,6 +77,18 @@ class MainActivity : Activity() {
     private var pinchAccum = 1f
     private var lastPinchChangeMs = 0L
     private var isScrubbing = false
+    private var isDragSelecting = false
+    private var dragStartPos = -1
+    private var dragLastPos = -1
+    private var dragAutoScrollVel = 0
+    private val dragPreSelected = HashSet<Long>()
+    private val dragScrollRunnable = object : Runnable {
+        override fun run() {
+            if (!isDragSelecting || dragAutoScrollVel == 0) return
+            recycler.scrollBy(0, dragAutoScrollVel)
+            mainHandler.postDelayed(this, 16L)
+        }
+    }
     private lateinit var scaleDetector: ScaleGestureDetector
     private var backCallback: OnBackInvokedCallback? = null
     private var lastTrashCount = 0
@@ -145,7 +157,16 @@ class MainActivity : Activity() {
                     adapter.selectionMode = true
                     registerBackCallback()
                 }
-                toggleSelection(pos)
+                // Start Google Photos-style hold-and-drag range selection
+                isDragSelecting = true
+                dragStartPos = pos
+                dragLastPos = pos
+                dragPreSelected.clear()
+                dragPreSelected.addAll(adapter.selectedIds)
+                adapter.items.getOrNull(pos)?.let { adapter.selectedIds.add(it.id) }
+                updateSelectionBar()
+                adapter.notifyItemChanged(pos)
+                recycler.parent?.requestDisallowInterceptTouchEvent(true)
             }
         )
 
@@ -169,11 +190,19 @@ class MainActivity : Activity() {
             })
             addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
                 override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
+                    if (isDragSelecting) {
+                        handleDragSelect(rv, e)
+                        return true
+                    }
                     scaleDetector.onTouchEvent(e)
                     return e.pointerCount >= 2 || scaleDetector.isInProgress
                 }
 
                 override fun onTouchEvent(rv: RecyclerView, e: MotionEvent) {
+                    if (isDragSelecting) {
+                        handleDragSelect(rv, e)
+                        return
+                    }
                     scaleDetector.onTouchEvent(e)
                 }
             })
@@ -471,6 +500,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         mainHandler.removeCallbacks(hidePinchRunnable)
         mainHandler.removeCallbacks(hideScrubRunnable)
+        mainHandler.removeCallbacks(dragScrollRunnable)
         unregisterBackCallback()
         contentResolver.unregisterContentObserver(observer)
         queryPool.shutdownNow()
@@ -625,6 +655,52 @@ class MainActivity : Activity() {
             }
             setOnClickListener { onClick() }
         }
+
+    private fun handleDragSelect(rv: RecyclerView, e: MotionEvent) {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                val child = rv.findChildViewUnder(e.x, e.y)
+                val pos = if (child != null) rv.getChildAdapterPosition(child) else RecyclerView.NO_POSITION
+                if (pos != RecyclerView.NO_POSITION && pos != dragLastPos && dragStartPos != -1) {
+                    dragLastPos = pos
+                    val low = minOf(dragStartPos, pos)
+                    val high = maxOf(dragStartPos, pos)
+                    adapter.selectedIds.clear()
+                    adapter.selectedIds.addAll(dragPreSelected)
+                    for (i in low..high) {
+                        adapter.items.getOrNull(i)?.let { adapter.selectedIds.add(it.id) }
+                    }
+                    updateSelectionBar()
+                    adapter.notifyDataSetChanged()
+                    rv.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                }
+
+                // Soft auto-scroll near top or bottom edge
+                val edgePx = 72f * resources.displayMetrics.density
+                val maxSpeed = (14f * resources.displayMetrics.density).toInt().coerceAtLeast(8)
+                val newVel = when {
+                    e.y < rv.paddingTop + edgePx -> -maxSpeed
+                    e.y > rv.height - rv.paddingBottom - edgePx -> maxSpeed
+                    else -> 0
+                }
+                if (newVel != 0 && dragAutoScrollVel == 0) {
+                    dragAutoScrollVel = newVel
+                    mainHandler.post(dragScrollRunnable)
+                } else {
+                    dragAutoScrollVel = newVel
+                    if (newVel == 0) mainHandler.removeCallbacks(dragScrollRunnable)
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                isDragSelecting = false
+                dragStartPos = -1
+                dragLastPos = -1
+                dragAutoScrollVel = 0
+                mainHandler.removeCallbacks(dragScrollRunnable)
+                rv.parent?.requestDisallowInterceptTouchEvent(false)
+            }
+        }
+    }
 
     private fun toggleSelection(pos: Int) {
         val item = adapter.items.getOrNull(pos) ?: return
