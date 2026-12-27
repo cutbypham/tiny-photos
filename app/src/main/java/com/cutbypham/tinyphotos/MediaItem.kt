@@ -14,7 +14,8 @@ data class MediaItem(
     val dateTakenMs: Long,
     val width: Int,
     val height: Int,
-    val durationMs: Long
+    val durationMs: Long,
+    val folderPath: String
 ) {
     /** Height / Width ratio clamped so extreme panoramas/screenshots keep the river flowing smoothly. */
     val heightRatio: Float
@@ -75,6 +76,7 @@ object MediaStoreRepo {
                 MediaStore.MediaColumns.WIDTH,
                 MediaStore.MediaColumns.HEIGHT,
                 MediaStore.MediaColumns.ORIENTATION,
+                MediaStore.MediaColumns.RELATIVE_PATH,
                 MediaStore.Video.VideoColumns.DURATION
             )
         } else {
@@ -86,7 +88,8 @@ object MediaStoreRepo {
                 MediaStore.MediaColumns.DATE_MODIFIED,
                 MediaStore.MediaColumns.WIDTH,
                 MediaStore.MediaColumns.HEIGHT,
-                MediaStore.MediaColumns.ORIENTATION
+                MediaStore.MediaColumns.ORIENTATION,
+                MediaStore.MediaColumns.RELATIVE_PATH
             )
         }
 
@@ -105,6 +108,7 @@ object MediaStoreRepo {
             val wIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.WIDTH)
             val hIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT)
             val oIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.ORIENTATION)
+            val relIdx = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
             val durIdx = if (isVideo) c.getColumnIndex(MediaStore.Video.VideoColumns.DURATION) else -1
 
             while (c.moveToNext()) {
@@ -125,8 +129,11 @@ object MediaStoreRepo {
                 val w = if (rotated) rawH else rawW
                 val h = if (rotated) rawW else rawH
                 val duration = if (durIdx >= 0) c.getLong(durIdx) else 0L
+                val relPath = if (relIdx >= 0 && !c.isNull(relIdx)) {
+                    c.getString(relIdx).trimEnd('/')
+                } else ""
                 val uri = ContentUris.withAppendedId(collection, id)
-                out.add(MediaItem(id, uri, mime, isVideo, rawDateMs, w, h, duration))
+                out.add(MediaItem(id, uri, mime, isVideo, rawDateMs, w, h, duration, relPath))
             }
         }
     }

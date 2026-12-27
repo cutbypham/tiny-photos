@@ -33,6 +33,7 @@ class ViewerActivity : Activity() {
     private lateinit var layoutManager: LinearLayoutManager
     private lateinit var topBar: LinearLayout
     private lateinit var infoText: TextView
+    private lateinit var pathText: TextView
     private lateinit var pagerAdapter: PagerAdapter
     private var activeVideoView: VideoView? = null
 
@@ -102,13 +103,23 @@ class ViewerActivity : Activity() {
 
         topBar.addView(makeActionChip("←", dp) { finish() })
 
+        val metaCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((12 * dp).toInt(), 0, (12 * dp).toInt(), 0)
+        }
         infoText = TextView(this).apply {
             setTextColor(Color.parseColor("#E5E5E5"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding((12 * dp).toInt(), 0, (12 * dp).toInt(), 0)
             maxLines = 1
         }
-        topBar.addView(infoText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        pathText = TextView(this).apply {
+            setTextColor(Color.parseColor("#9CA3AF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            maxLines = 1
+        }
+        metaCol.addView(infoText)
+        metaCol.addView(pathText)
+        topBar.addView(metaCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         topBar.addView(makeActionChip("Share", dp) { shareCurrent() })
         topBar.addView(makeActionChip("Delete", dp) { deleteCurrent() }.apply {
@@ -186,6 +197,12 @@ class ViewerActivity : Activity() {
         val dateStr = dateFmt.format(Date(item.dateTakenMs))
         val res = if (item.width > 0 && item.height > 0) " · ${item.width}×${item.height}" else ""
         infoText.text = "$dateStr$res"
+        if (item.folderPath.isNotEmpty()) {
+            pathText.text = item.folderPath
+            pathText.visibility = View.VISIBLE
+        } else {
+            pathText.visibility = View.GONE
+        }
     }
 
     private fun shareCurrent() {
