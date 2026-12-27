@@ -142,7 +142,7 @@ class MainActivity : Activity() {
         }
 
         layoutManager = StaggeredGridLayoutManager(spanCount, StaggeredGridLayoutManager.VERTICAL).apply {
-            gapStrategy = StaggeredGridLayoutManager.GAP_HANDLING_MOVE_ITEMS_BETWEEN_SPANS
+            gapStrategy = StaggeredGridLayoutManager.GAP_HANDLING_NONE
         }
 
         adapter = RiverAdapter(
