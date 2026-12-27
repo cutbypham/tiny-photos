@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -35,11 +36,14 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.StaggeredGridLayoutManager
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import org.json.JSONObject
 
 class MainActivity : Activity() {
 
@@ -63,6 +67,8 @@ class MainActivity : Activity() {
     private lateinit var emptyView: LinearLayout
     private lateinit var emptyTitle: TextView
     private lateinit var emptyButton: TextView
+    private lateinit var updatePill: LinearLayout
+    private lateinit var updateLabel: TextView
 
     private val queryPool = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -506,6 +512,52 @@ class MainActivity : Activity() {
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
+        // Subtle non-intrusive GitHub release update pill
+        updatePill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding((14 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
+            background = GradientDrawable().apply {
+                setColor(Color.argb(240, 24, 24, 27))
+                setStroke((1 * dp).toInt().coerceAtLeast(1), Color.parseColor("#38BDF8"))
+                cornerRadius = 999f
+            }
+            updateLabel = TextView(this@MainActivity).apply {
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setOnClickListener {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_URL)))
+                    visibility = View.GONE
+                    updatePill.visibility = View.GONE
+                }
+            }
+            addView(updateLabel)
+            addView(TextView(this@MainActivity).apply {
+                text = "View"
+                setTextColor(Color.parseColor("#38BDF8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding((10 * dp).toInt(), (2 * dp).toInt(), (6 * dp).toInt(), (2 * dp).toInt())
+                setOnClickListener {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_URL)))
+                    updatePill.visibility = View.GONE
+                }
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "×"
+                setTextColor(Color.parseColor("#8A8A8A"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setPadding((6 * dp).toInt(), (2 * dp).toInt(), (4 * dp).toInt(), (2 * dp).toInt())
+                setOnClickListener { updatePill.visibility = View.GONE }
+            })
+        }
+        root.addView(updatePill, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply { bottomMargin = (24 * dp).toInt() })
+
         root.setOnApplyWindowInsetsListener { _, insets ->
             val top = if (Build.VERSION.SDK_INT >= 30) {
                 insets.getInsets(WindowInsets.Type.statusBars()).top
@@ -521,6 +573,10 @@ class MainActivity : Activity() {
             header.setPadding((12 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
             selBar.setPadding((12 * dp).toInt(), top + (8 * dp).toInt(), (10 * dp).toInt(), (14 * dp).toInt())
             recycler.setPadding(gapPx / 2, top + (88 * dp).toInt(), gapPx / 2, bottom + (16 * dp).toInt())
+            (updatePill.layoutParams as FrameLayout.LayoutParams).apply {
+                bottomMargin = bottom + (18 * dp).toInt()
+                updatePill.layoutParams = this
+            }
             insets
         }
 
@@ -537,6 +593,50 @@ class MainActivity : Activity() {
         contentResolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer)
         contentResolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer)
         cleanupOldTrash()
+        checkForUpdate()
+    }
+
+    private fun checkForUpdate() {
+        queryPool.execute {
+            try {
+                val url = URL("https://api.github.com/repos/cutbypham/tiny-photos/releases/latest")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 4000
+                    readTimeout = 4000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "tiny-photos")
+                }
+                if (conn.responseCode != 200) {
+                    conn.disconnect()
+                    return@execute
+                }
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                val latestTag = JSONObject(body).optString("tag_name", "").trim()
+                val currentVer = packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+                if (latestTag.isNotEmpty() && isNewerVersion(latestTag, currentVer)) {
+                    mainHandler.post {
+                        if (isFinishing || isDestroyed) return@post
+                        updateLabel.text = "Update $latestTag"
+                        updatePill.visibility = View.VISIBLE
+                    }
+                }
+            } catch (_: Throwable) {
+                // Silently ignore when offline
+            }
+        }
+    }
+
+    private fun isNewerVersion(latestTag: String, currentVer: String): Boolean {
+        val a = latestTag.removePrefix("v").split(".").map { it.toIntOrNull() ?: 0 }
+        val b = currentVer.removePrefix("v").split(".").map { it.toIntOrNull() ?: 0 }
+        val maxLen = maxOf(a.size, b.size)
+        for (i in 0 until maxLen) {
+            val av = a.getOrElse(i) { 0 }
+            val bv = b.getOrElse(i) { 0 }
+            if (av != bv) return av > bv
+        }
+        return false
     }
 
     private fun enableEdgeToEdge() {
@@ -1081,5 +1181,6 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_PERM = 101
         private const val FOLDER_ALL = "All"
+        private const val RELEASES_URL = "https://github.com/cutbypham/tiny-photos/releases/latest"
     }
 }
