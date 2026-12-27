@@ -10,9 +10,11 @@ import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
 import android.util.TypedValue
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -507,15 +509,81 @@ class ViewerActivity : Activity() {
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     Gravity.CENTER
                 )
+                var curScale = 1f
+                var tx = 0f
+                var ty = 0f
                 var downY = 0f
+                var lastX = 0f
+                var lastY = 0f
                 var swiping = false
+
+                fun applyTransform() {
+                    val maxTx = (width * (curScale - 1f)) * 0.5f
+                    val maxTy = (height * (curScale - 1f)) * 0.5f
+                    tx = tx.coerceIn(-maxTx, maxTx)
+                    ty = ty.coerceIn(-maxTy, maxTy)
+                    scaleX = curScale
+                    scaleY = curScale
+                    translationX = tx
+                    translationY = ty
+                }
+
+                val scaleDetector = ScaleGestureDetector(
+                    parent.context,
+                    object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                        override fun onScale(detector: ScaleGestureDetector): Boolean {
+                            curScale = (curScale * detector.scaleFactor).coerceIn(1f, 4f)
+                            applyTransform()
+                            return true
+                        }
+                    }
+                )
+
+                val doubleTapDetector = GestureDetector(
+                    parent.context,
+                    object : GestureDetector.SimpleOnGestureListener() {
+                        override fun onDoubleTap(e: MotionEvent): Boolean {
+                            if (curScale > 1.05f) {
+                                curScale = 1f
+                                tx = 0f
+                                ty = 0f
+                                animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f).setDuration(160).start()
+                            } else {
+                                curScale = 2.5f
+                                applyTransform()
+                            }
+                            return true
+                        }
+                    }
+                )
+
                 setOnTouchListener { v, ev ->
+                    scaleDetector.onTouchEvent(ev)
+                    doubleTapDetector.onTouchEvent(ev)
+
                     when (ev.actionMasked) {
                         MotionEvent.ACTION_DOWN -> {
                             downY = ev.rawY
+                            lastX = ev.rawX
+                            lastY = ev.rawY
                             swiping = false
+                            v.parent?.requestDisallowInterceptTouchEvent(curScale > 1.02f)
                         }
                         MotionEvent.ACTION_MOVE -> {
+                            if (scaleDetector.isInProgress || ev.pointerCount > 1) {
+                                v.parent?.requestDisallowInterceptTouchEvent(true)
+                                swiping = false
+                                return@setOnTouchListener true
+                            }
+                            if (curScale > 1.02f) {
+                                tx += ev.rawX - lastX
+                                ty += ev.rawY - lastY
+                                lastX = ev.rawX
+                                lastY = ev.rawY
+                                applyTransform()
+                                v.parent?.requestDisallowInterceptTouchEvent(true)
+                                return@setOnTouchListener true
+                            }
                             val dy = ev.rawY - downY
                             if (!swiping && dy > touchSlop) {
                                 swiping = true
@@ -542,6 +610,9 @@ class ViewerActivity : Activity() {
                                     @Suppress("DEPRECATION")
                                     overridePendingTransition(0, android.R.anim.fade_out)
                                 } else {
+                                    curScale = 1f
+                                    tx = 0f
+                                    ty = 0f
                                     v.animate().translationY(0f).scaleX(1f).scaleY(1f).setDuration(140).start()
                                     rootView.setBackgroundColor(Color.BLACK)
                                     topBar.alpha = 1f
@@ -549,6 +620,7 @@ class ViewerActivity : Activity() {
                                 swiping = false
                                 return@setOnTouchListener true
                             }
+                            v.parent?.requestDisallowInterceptTouchEvent(false)
                         }
                     }
                     false
@@ -581,6 +653,10 @@ class ViewerActivity : Activity() {
             ).coerceAtMost(2048)
 
             holder.image.resetZoom()
+            holder.videoView.scaleX = 1f
+            holder.videoView.scaleY = 1f
+            holder.videoView.translationX = 0f
+            holder.videoView.translationY = 0f
             holder.videoView.visibility = View.GONE
             try { holder.videoView.stopPlayback() } catch (_: Throwable) {}
             loader.loadFull(holder.image, item, maxDim)
