@@ -31,6 +31,7 @@ import android.window.OnBackInvokedDispatcher
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.StaggeredGridLayoutManager
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -58,6 +59,10 @@ class MainActivity : Activity() {
     private val queryPool = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val monthFmt = SimpleDateFormat("MMM yyyy", Locale.getDefault())
+    private val weekdayFmt = SimpleDateFormat("EEEE", Locale.getDefault())
+    private val shortDateFmt = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
+    private val fullDateFmt = SimpleDateFormat("EEE, MMM d, yyyy", Locale.getDefault())
+    private var visibleMedia: List<MediaItem> = emptyList()
     private val hidePinchRunnable = Runnable {
         pinchPill.animate().alpha(0f).setDuration(220).withEndAction {
             pinchPill.visibility = View.GONE
@@ -142,31 +147,49 @@ class MainActivity : Activity() {
 
         adapter = RiverAdapter(
             loader = loader,
-            onClick = { pos ->
+            onClickMedia = { mediaIdx, _ ->
                 if (adapter.selectionMode) {
-                    toggleSelection(pos)
+                    toggleMediaSelection(mediaIdx)
                 } else {
-                    MediaStoreRepo.items = adapter.items
-                    val intent = Intent(this, ViewerActivity::class.java).putExtra("index", pos)
+                    MediaStoreRepo.items = visibleMedia
+                    val intent = Intent(this, ViewerActivity::class.java).putExtra("index", mediaIdx)
                     startActivity(intent)
                 }
             },
-            onLongClick = { pos ->
+            onLongClickMedia = { mediaIdx, adapterPos ->
                 recycler.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 if (!adapter.selectionMode) {
                     adapter.selectionMode = true
                     registerBackCallback()
                 }
-                // Start Google Photos-style hold-and-drag range selection
                 isDragSelecting = true
-                dragStartPos = pos
-                dragLastPos = pos
+                dragStartPos = adapterPos
+                dragLastPos = adapterPos
                 dragPreSelected.clear()
                 dragPreSelected.addAll(adapter.selectedIds)
-                adapter.items.getOrNull(pos)?.let { adapter.selectedIds.add(it.id) }
+                visibleMedia.getOrNull(mediaIdx)?.let { adapter.selectedIds.add(it.id) }
                 updateSelectionBar()
-                adapter.notifyItemChanged(pos)
+                adapter.notifyDataSetChanged()
                 recycler.parent?.requestDisallowInterceptTouchEvent(true)
+            },
+            onToggleDay = { mediaIds ->
+                recycler.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                val allSelected = mediaIds.isNotEmpty() && mediaIds.all { adapter.selectedIds.contains(it) }
+                if (allSelected) {
+                    adapter.selectedIds.removeAll(mediaIds.toSet())
+                    if (adapter.selectedIds.isEmpty()) {
+                        exitSelection()
+                        return@RiverAdapter
+                    }
+                } else {
+                    if (!adapter.selectionMode) {
+                        adapter.selectionMode = true
+                        registerBackCallback()
+                    }
+                    adapter.selectedIds.addAll(mediaIds)
+                }
+                updateSelectionBar()
+                adapter.notifyDataSetChanged()
             }
         )
 
@@ -369,7 +392,7 @@ class MainActivity : Activity() {
                 }
             })
             setOnTouchListener { _, ev ->
-                if (adapter.items.isEmpty()) return@setOnTouchListener false
+                if (adapter.rows.isEmpty()) return@setOnTouchListener false
                 when (ev.actionMasked) {
                     MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
                         isScrubbing = true
@@ -378,7 +401,7 @@ class MainActivity : Activity() {
                         val topBound = recycler.paddingTop.toFloat()
                         val botBound = (root.height - recycler.paddingBottom - thumbH).toFloat().coerceAtLeast(topBound + 1f)
                         val frac = ((ev.rawY - topBound) / (botBound - topBound)).coerceIn(0f, 1f)
-                        val targetPos = (frac * (adapter.items.size - 1)).toInt().coerceIn(0, adapter.items.lastIndex)
+                        val targetPos = (frac * (adapter.rows.size - 1)).toInt().coerceIn(0, adapter.rows.lastIndex)
                         layoutManager.scrollToPositionWithOffset(targetPos, 0)
                         updateScrollThumbAndBubble(showBubble = true, forcedPos = targetPos, forcedFrac = frac)
                         true
@@ -531,7 +554,7 @@ class MainActivity : Activity() {
         forcedPos: Int = -1,
         forcedFrac: Float = -1f
     ) {
-        val total = adapter.items.size
+        val total = adapter.rows.size
         if (total < 12) return
 
         val topBound = recycler.paddingTop.toFloat()
@@ -551,11 +574,16 @@ class MainActivity : Activity() {
             val pos = if (forcedPos >= 0) forcedPos else {
                 val firsts = IntArray(spanCount)
                 layoutManager.findFirstVisibleItemPositions(firsts)
-                firsts.minOrNull()?.coerceIn(0, adapter.items.lastIndex) ?: 0
+                firsts.minOrNull()?.coerceIn(0, adapter.rows.lastIndex) ?: 0
             }
-            val item = adapter.items.getOrNull(pos)
-            if (item != null) {
-                dateBubble.text = monthFmt.format(Date(item.dateTakenMs))
+            val row = adapter.rows.getOrNull(pos)
+            val dateMs = when (row) {
+                is RiverRow.Media -> row.item.dateTakenMs
+                is RiverRow.Header -> row.dayKey
+                null -> 0L
+            }
+            if (dateMs > 0L) {
+                dateBubble.text = monthFmt.format(Date(dateMs))
                 dateBubble.y = thumbY + (scrollThumb.height - dateBubble.height) * 0.5f
                 dateBubble.animate().cancel()
                 dateBubble.visibility = View.VISIBLE
@@ -626,13 +654,67 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun buildSectionedRows(items: List<MediaItem>): List<RiverRow> {
+        if (items.isEmpty()) return emptyList()
+        val todayCal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }
+        val todayStart = todayCal.timeInMillis
+        val thisYear = todayCal.get(Calendar.YEAR)
+        val dayMs = 86_400_000L
+
+        val cal = Calendar.getInstance()
+        val out = ArrayList<RiverRow>(items.size + 16)
+        var currentKey = Long.MIN_VALUE
+        var headerIndex = -1
+        var groupIds = ArrayList<Long>()
+
+        fun flushGroup() {
+            if (headerIndex >= 0) {
+                val old = out[headerIndex] as RiverRow.Header
+                out[headerIndex] = RiverRow.Header(old.label, old.dayKey, groupIds)
+            }
+        }
+
+        items.forEachIndexed { idx, item ->
+            cal.timeInMillis = item.dateTakenMs
+            cal.set(Calendar.HOUR_OF_DAY, 0)
+            cal.set(Calendar.MINUTE, 0)
+            cal.set(Calendar.SECOND, 0)
+            cal.set(Calendar.MILLISECOND, 0)
+            val key = cal.timeInMillis
+
+            if (key != currentKey) {
+                flushGroup()
+                currentKey = key
+                groupIds = ArrayList()
+                val diffDays = ((todayStart - key) / dayMs).toInt()
+                val label = when {
+                    diffDays == 0 -> "Today"
+                    diffDays == 1 -> "Yesterday"
+                    diffDays in 2..6 -> weekdayFmt.format(Date(key))
+                    cal.get(Calendar.YEAR) == thisYear -> shortDateFmt.format(Date(key))
+                    else -> fullDateFmt.format(Date(key))
+                }
+                headerIndex = out.size
+                out.add(RiverRow.Header(label, key, groupIds))
+            }
+            groupIds.add(item.id)
+            out.add(RiverRow.Media(item, idx))
+        }
+        flushGroup()
+        return out
+    }
+
     private fun applyFilter() {
         val filtered = if (activeFolder == FOLDER_ALL) {
             allItems
         } else {
             allItems.filter { it.folderPath.substringAfterLast('/', it.folderPath) == activeFolder }
         }
-        adapter.items = filtered
+        visibleMedia = filtered
+        adapter.rows = buildSectionedRows(filtered)
         MediaStoreRepo.items = filtered
         adapter.notifyDataSetChanged()
         countLabel.text = if (filtered.isEmpty()) "" else "${filtered.size}"
@@ -677,7 +759,8 @@ class MainActivity : Activity() {
                     adapter.selectedIds.clear()
                     adapter.selectedIds.addAll(dragPreSelected)
                     for (i in low..high) {
-                        adapter.items.getOrNull(i)?.let { adapter.selectedIds.add(it.id) }
+                        val r = adapter.rows.getOrNull(i)
+                        if (r is RiverRow.Media) adapter.selectedIds.add(r.item.id)
                     }
                     updateSelectionBar()
                     adapter.notifyDataSetChanged()
@@ -711,8 +794,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun toggleSelection(pos: Int) {
-        val item = adapter.items.getOrNull(pos) ?: return
+    private fun toggleMediaSelection(mediaIdx: Int) {
+        val item = visibleMedia.getOrNull(mediaIdx) ?: return
         if (!adapter.selectedIds.add(item.id)) {
             adapter.selectedIds.remove(item.id)
         }
@@ -720,17 +803,17 @@ class MainActivity : Activity() {
             exitSelection()
         } else {
             updateSelectionBar()
-            adapter.notifyItemChanged(pos)
+            adapter.notifyDataSetChanged()
         }
     }
 
     private fun toggleSelectAll() {
-        if (adapter.selectedIds.size == adapter.items.size) {
+        if (adapter.selectedIds.size == visibleMedia.size) {
             adapter.selectedIds.clear()
             exitSelection()
         } else {
             adapter.selectedIds.clear()
-            adapter.items.forEach { adapter.selectedIds.add(it.id) }
+            visibleMedia.forEach { adapter.selectedIds.add(it.id) }
             updateSelectionBar()
             adapter.notifyDataSetChanged()
         }
@@ -754,7 +837,7 @@ class MainActivity : Activity() {
     }
 
     private fun selectedItems(): List<MediaItem> =
-        adapter.items.filter { adapter.selectedIds.contains(it.id) }
+        visibleMedia.filter { adapter.selectedIds.contains(it.id) }
 
     private fun shareSelected() {
         val chosen = selectedItems()

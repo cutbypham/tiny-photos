@@ -1,6 +1,7 @@
 package com.cutbypham.tinyphotos
 
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
@@ -8,16 +9,32 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
+import androidx.recyclerview.widget.StaggeredGridLayoutManager
+
+sealed class RiverRow {
+    class Header(
+        val label: String,
+        val dayKey: Long,
+        val mediaIds: List<Long>
+    ) : RiverRow()
+
+    class Media(
+        val item: MediaItem,
+        val mediaIndex: Int
+    ) : RiverRow()
+}
 
 class RiverAdapter(
     private val loader: ThumbLoader,
-    private val onClick: (position: Int) -> Unit,
-    private val onLongClick: (position: Int) -> Unit
-) : RecyclerView.Adapter<RiverAdapter.TileHolder>() {
+    private val onClickMedia: (mediaIndex: Int, adapterPos: Int) -> Unit,
+    private val onLongClickMedia: (mediaIndex: Int, adapterPos: Int) -> Unit,
+    private val onToggleDay: (mediaIds: List<Long>) -> Unit
+) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
-    var items: List<MediaItem> = emptyList()
+    var rows: List<RiverRow> = emptyList()
     var columnWidthPx: Int = 360
     val selectedIds: MutableSet<Long> = HashSet()
     var selectionMode: Boolean = false
@@ -30,13 +47,62 @@ class RiverAdapter(
         val check: TextView
     ) : RecyclerView.ViewHolder(root)
 
-    override fun getItemCount(): Int = items.size
+    class HeaderHolder(
+        val root: LinearLayout,
+        val title: TextView,
+        val dayCheck: TextView
+    ) : RecyclerView.ViewHolder(root)
 
-    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): TileHolder {
+    override fun getItemCount(): Int = rows.size
+
+    override fun getItemViewType(position: Int): Int = when (rows[position]) {
+        is RiverRow.Header -> TYPE_HEADER
+        is RiverRow.Media -> TYPE_MEDIA
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
         val ctx = parent.context
+        val dp = ctx.resources.displayMetrics.density
+
+        if (viewType == TYPE_HEADER) {
+            val root = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding((10 * dp).toInt(), (16 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
+                layoutParams = StaggeredGridLayoutManager.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    isFullSpan = true
+                }
+            }
+            val title = TextView(ctx).apply {
+                setTextColor(Color.parseColor("#E4E4E7"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }
+            root.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+            val size = (22 * dp).toInt()
+            val dayCheck = TextView(ctx).apply {
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                layoutParams = LinearLayout.LayoutParams(size, size)
+            }
+            root.addView(dayCheck)
+
+            return HeaderHolder(root, title, dayCheck).also { holder ->
+                dayCheck.setOnClickListener {
+                    val pos = holder.bindingAdapterPosition
+                    val row = rows.getOrNull(pos) as? RiverRow.Header ?: return@setOnClickListener
+                    onToggleDay(row.mediaIds)
+                }
+            }
+        }
+
         val root = FrameLayout(ctx).apply {
             setBackgroundColor(Color.parseColor("#0D0D0D"))
-            layoutParams = ViewGroup.MarginLayoutParams(
+            layoutParams = StaggeredGridLayoutManager.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
@@ -51,7 +117,6 @@ class RiverAdapter(
         }
         root.addView(image)
 
-        val dp = ctx.resources.displayMetrics.density
         val badge = TextView(ctx).apply {
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
@@ -106,44 +171,81 @@ class RiverAdapter(
         return TileHolder(root, image, badge, scrim, check).also { holder ->
             root.setOnClickListener {
                 val pos = holder.bindingAdapterPosition
-                if (pos != RecyclerView.NO_POSITION) onClick(pos)
+                val row = rows.getOrNull(pos) as? RiverRow.Media ?: return@setOnClickListener
+                onClickMedia(row.mediaIndex, pos)
             }
             root.setOnLongClickListener {
                 val pos = holder.bindingAdapterPosition
-                if (pos != RecyclerView.NO_POSITION) {
-                    onLongClick(pos)
-                    true
-                } else false
+                val row = rows.getOrNull(pos) as? RiverRow.Media ?: return@setOnLongClickListener false
+                onLongClickMedia(row.mediaIndex, pos)
+                true
             }
         }
     }
 
-    override fun onBindViewHolder(holder: TileHolder, position: Int) {
-        val item = items[position]
+    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+        val row = rows[position]
+        if (holder is HeaderHolder && row is RiverRow.Header) {
+            val lp = holder.root.layoutParams as? StaggeredGridLayoutManager.LayoutParams
+            if (lp != null && !lp.isFullSpan) {
+                lp.isFullSpan = true
+                holder.root.layoutParams = lp
+            }
+            holder.title.text = row.label
+            val allDaySelected = row.mediaIds.isNotEmpty() && row.mediaIds.all { selectedIds.contains(it) }
+            val dp = holder.root.context.resources.displayMetrics.density
+            if (allDaySelected) {
+                holder.dayCheck.text = "✓"
+                holder.dayCheck.setTextColor(Color.BLACK)
+                holder.dayCheck.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#38BDF8"))
+                }
+            } else {
+                holder.dayCheck.text = ""
+                holder.dayCheck.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.TRANSPARENT)
+                    setStroke((1.5f * dp).toInt().coerceAtLeast(2), Color.parseColor("#52525B"))
+                }
+            }
+            return
+        }
+
+        val tile = holder as TileHolder
+        val media = row as RiverRow.Media
+        val item = media.item
         val tileHeight = (columnWidthPx * item.heightRatio).toInt().coerceAtLeast(100)
 
-        val lp = holder.root.layoutParams
+        val lp = tile.root.layoutParams
         if (lp.height != tileHeight) {
             lp.height = tileHeight
-            holder.root.layoutParams = lp
+            tile.root.layoutParams = lp
         }
 
         if (item.isVideo && item.durationMs > 0) {
-            holder.badge.text = item.formattedDuration()
-            holder.badge.visibility = TextView.VISIBLE
+            tile.badge.text = item.formattedDuration()
+            tile.badge.visibility = TextView.VISIBLE
         } else {
-            holder.badge.visibility = TextView.GONE
+            tile.badge.visibility = TextView.GONE
         }
 
         val isSelected = selectionMode && selectedIds.contains(item.id)
-        holder.scrim.visibility = if (isSelected) View.VISIBLE else View.GONE
-        holder.check.visibility = if (isSelected) View.VISIBLE else View.GONE
+        tile.scrim.visibility = if (isSelected) View.VISIBLE else View.GONE
+        tile.check.visibility = if (isSelected) View.VISIBLE else View.GONE
 
-        loader.loadThumb(holder.image, item, columnWidthPx)
+        loader.loadThumb(tile.image, item, columnWidthPx)
     }
 
-    override fun onViewRecycled(holder: TileHolder) {
-        loader.cancel(holder.image)
-        holder.image.setImageBitmap(null)
+    override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
+        if (holder is TileHolder) {
+            loader.cancel(holder.image)
+            holder.image.setImageBitmap(null)
+        }
+    }
+
+    companion object {
+        private const val TYPE_HEADER = 0
+        private const val TYPE_MEDIA = 1
     }
 }
