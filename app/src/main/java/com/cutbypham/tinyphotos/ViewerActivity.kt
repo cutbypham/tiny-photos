@@ -828,6 +828,30 @@ class ViewerActivity : Activity() {
                 parent.context,
                 object : GestureDetector.SimpleOnGestureListener() {
                     override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                        val mp = activePlayer
+                        val insideVideo = e.x >= textureView.left && e.x <= textureView.right &&
+                            e.y >= textureView.top && e.y <= textureView.bottom
+                        if (mp != null && activeHolder === holder && insideVideo) {
+                            try {
+                                if (mp.isPlaying) {
+                                    mp.pause()
+                                    playPauseBtn.text = "▶"
+                                    holder.playBadge.visibility = View.VISIBLE
+                                    holder.playBadge.setOnClickListener {
+                                        try {
+                                            mp.start()
+                                            playPauseBtn.text = "⏸"
+                                            holder.playBadge.visibility = View.GONE
+                                        } catch (_: Throwable) {}
+                                    }
+                                } else {
+                                    mp.start()
+                                    playPauseBtn.text = "⏸"
+                                    holder.playBadge.visibility = View.GONE
+                                }
+                                return true
+                            } catch (_: Throwable) {}
+                        }
                         toggleChrome()
                         return true
                     }
