@@ -8,6 +8,14 @@ A tiny, high-performance, local-first photo & video gallery for Android.
   <img src="assets/demo.jpg" alt="tiny-photos demo" width="300" />
 </p>
 
+## Why I built this
+
+I switched to **Syncthing** to mirror photos and videos directly between my Android phone and my PC (two-way **Send & Receive**, with **Trash Can** versioning on the PC as a 30-day safety net). After ditching Google Photos, I just wanted a **tiny, instant, pure OLED black** local gallery that plays nicely with Syncthing:
+
+- Sorts by real shot/file date (`DATE_TAKEN` → `File.lastModified()`) so synced files don't all pile under *Today*.
+- Moves deleted items straight to `/sdcard/DCIM/.tiny_trash/` (auto-cleaned after 7 days and ignored by Syncthing via `.stignore`) — fast deletes offline, recoverable if you change your mind.
+- Zero cloud, zero accounts, zero bloat — pure Kotlin + Views in **~332 KB**.
+
 ## Download
 
 Grab the latest `.apk` from [GitHub Releases](https://github.com/cutbypham/tiny-photos/releases/latest) (Android 10+).
