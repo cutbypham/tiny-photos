@@ -221,7 +221,13 @@ class ViewerActivity : Activity() {
             } else {
                 @Suppress("DEPRECATION") insets.systemWindowInsetTop
             }
+            val bottom = if (Build.VERSION.SDK_INT >= 30) {
+                insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+            } else {
+                @Suppress("DEPRECATION") insets.systemWindowInsetBottom
+            }
             topBar.setPadding((10 * dp).toInt(), top + (8 * dp).toInt(), (10 * dp).toInt(), (14 * dp).toInt())
+            detailSheet.setPadding((18 * dp).toInt(), (16 * dp).toInt(), (18 * dp).toInt(), bottom + (18 * dp).toInt())
             insets
         }
 
