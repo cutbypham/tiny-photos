@@ -39,6 +39,15 @@ class RiverAdapter(
     val selectedIds: MutableSet<Long> = HashSet()
     var selectionMode: Boolean = false
 
+    init {
+        setHasStableIds(true)
+    }
+
+    override fun getItemId(position: Int): Long = when (val r = rows[position]) {
+        is RiverRow.Header -> -1000L - r.dayKey
+        is RiverRow.Media -> r.item.id
+    }
+
     class TileHolder(
         val root: FrameLayout,
         val image: ImageView,

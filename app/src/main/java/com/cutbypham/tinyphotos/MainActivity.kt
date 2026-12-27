@@ -74,6 +74,10 @@ class MainActivity : Activity() {
         }.start()
         scrollThumb.animate().alpha(0f).setDuration(240).start()
     }
+    private val reloadDebouncedRunnable = Runnable {
+        if (hasPermission()) reloadMedia()
+    }
+    private var lastFilterSignature: Int = 0
 
     private var allItems: List<MediaItem> = emptyList()
     private var activeFolder: String = FOLDER_ALL
@@ -100,7 +104,8 @@ class MainActivity : Activity() {
 
     private val observer = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) {
-            if (hasPermission()) reloadMedia()
+            mainHandler.removeCallbacks(reloadDebouncedRunnable)
+            mainHandler.postDelayed(reloadDebouncedRunnable, 500L)
         }
     }
 
@@ -524,6 +529,7 @@ class MainActivity : Activity() {
         mainHandler.removeCallbacks(hidePinchRunnable)
         mainHandler.removeCallbacks(hideScrubRunnable)
         mainHandler.removeCallbacks(dragScrollRunnable)
+        mainHandler.removeCallbacks(reloadDebouncedRunnable)
         unregisterBackCallback()
         contentResolver.unregisterContentObserver(observer)
         queryPool.shutdownNow()
@@ -714,12 +720,18 @@ class MainActivity : Activity() {
         } else {
             allItems.filter { it.folderPath.substringAfterLast('/', it.folderPath) == activeFolder }
         }
+        val sig = filtered.fold(filtered.size * 31) { acc, it ->
+            acc * 31 + it.id.hashCode() + (it.dateTakenMs / 60_000L).hashCode()
+        }
         visibleMedia = filtered
-        adapter.rows = buildSectionedRows(filtered)
         MediaStoreRepo.items = filtered
-        adapter.notifyDataSetChanged()
         countLabel.text = if (filtered.isEmpty()) "" else "${filtered.size}"
         trashButton.text = if (lastTrashCount > 0) "Trash · $lastTrashCount" else "Trash"
+        if (sig != lastFilterSignature) {
+            lastFilterSignature = sig
+            adapter.rows = buildSectionedRows(filtered)
+            adapter.notifyDataSetChanged()
+        }
         if (filtered.isEmpty()) {
             recycler.visibility = View.GONE
             emptyView.visibility = View.VISIBLE
