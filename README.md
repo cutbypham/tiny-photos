@@ -2,7 +2,11 @@
 
 A tiny, high-performance, local-first photo & video gallery for Android.
 
-**Release APK size:** ~325 KB (R8 minified, pure Kotlin + Views, only `androidx.recyclerview`).
+**Release APK size:** ~332 KB (R8 minified, pure Kotlin + Views, only `androidx.recyclerview`).
+
+<p align="center">
+  <img src="assets/demo.jpg" alt="tiny-photos demo" width="300" />
+</p>
 
 ## Download
 
