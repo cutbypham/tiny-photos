@@ -17,9 +17,11 @@ class ZoomableImageView(context: Context) : ImageView(context) {
     var onSingleTap: (() -> Unit)? = null
     var onSwipeDownDismiss: (() -> Unit)? = null
     var onSwipeDownProgress: ((Float) -> Unit)? = null
+    var onSwipeUp: (() -> Unit)? = null
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val dismissThresholdPx = 52f * context.resources.displayMetrics.density
+    private val swipeUpThresholdPx = 44f * context.resources.displayMetrics.density
 
     private val matrixValues = FloatArray(9)
     private val imgMatrix = Matrix()
@@ -34,6 +36,7 @@ class ZoomableImageView(context: Context) : ImageView(context) {
     private var lastY = 0f
     private var isDragging = false
     private var isSwipingDown = false
+    private var isSwipingUp = false
 
     private val scaleDetector = ScaleGestureDetector(context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -158,6 +161,7 @@ class ZoomableImageView(context: Context) : ImageView(context) {
                 lastY = event.y
                 isDragging = false
                 isSwipingDown = false
+                isSwipingUp = false
                 parent?.requestDisallowInterceptTouchEvent(currentScale > 1.02f)
             }
             MotionEvent.ACTION_MOVE -> {
@@ -178,8 +182,12 @@ class ZoomableImageView(context: Context) : ImageView(context) {
                 } else {
                     val totalDx = event.x - downX
                     val totalDy = event.y - downY
-                    if (!isSwipingDown && totalDy > touchSlop && totalDy > abs(totalDx) * 1.35f) {
-                        isSwipingDown = true
+                    if (!isSwipingDown && !isSwipingUp && abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.35f) {
+                        if (totalDy > 0f) {
+                            isSwipingDown = true
+                        } else {
+                            isSwipingUp = true
+                        }
                         parent?.requestDisallowInterceptTouchEvent(true)
                     }
                     if (isSwipingDown) {
@@ -190,7 +198,7 @@ class ZoomableImageView(context: Context) : ImageView(context) {
                         scaleX = s
                         scaleY = s
                         onSwipeDownProgress?.invoke(progress)
-                    } else {
+                    } else if (!isSwipingUp) {
                         parent?.requestDisallowInterceptTouchEvent(false)
                     }
                 }
@@ -202,7 +210,12 @@ class ZoomableImageView(context: Context) : ImageView(context) {
                     } else {
                         cancelSwipeDown()
                     }
+                } else if (isSwipingUp && event.actionMasked == MotionEvent.ACTION_UP) {
+                    if (downY - event.y >= swipeUpThresholdPx) {
+                        onSwipeUp?.invoke()
+                    }
                 }
+                isSwipingUp = false
                 isDragging = false
                 parent?.requestDisallowInterceptTouchEvent(false)
             }

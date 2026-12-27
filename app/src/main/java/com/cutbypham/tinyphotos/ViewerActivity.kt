@@ -36,8 +36,12 @@ class ViewerActivity : Activity() {
     private lateinit var topBar: LinearLayout
     private lateinit var infoText: TextView
     private lateinit var pathText: TextView
+    private lateinit var detailSheet: LinearLayout
+    private lateinit var detailText: TextView
+    private lateinit var drawActionBtn: TextView
     private lateinit var pagerAdapter: PagerAdapter
     private var activeVideoView: VideoView? = null
+    private var sheetVisible = false
 
     private var items: MutableList<MediaItem> = mutableListOf()
     private var currentIndex = 0
@@ -140,6 +144,72 @@ class ViewerActivity : Activity() {
             Gravity.TOP
         ))
 
+        // Swipe-up file details & quick actions sheet
+        detailSheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding((18 * dp).toInt(), (16 * dp).toInt(), (18 * dp).toInt(), (24 * dp).toInt())
+            background = GradientDrawable().apply {
+                setColor(Color.argb(242, 16, 16, 18))
+                cornerRadii = floatArrayOf(20 * dp, 20 * dp, 20 * dp, 20 * dp, 0f, 0f, 0f, 0f)
+            }
+            // Grab handle
+            addView(View(this@ViewerActivity).apply {
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#3F3F46"))
+                    cornerRadius = 999f
+                }
+                layoutParams = LinearLayout.LayoutParams((36 * dp).toInt(), (4 * dp).toInt()).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    bottomMargin = (14 * dp).toInt()
+                }
+            })
+            val actionsRow = LinearLayout(this@ViewerActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            drawActionBtn = makeActionChip("Draw", dp) {
+                hideSheet()
+                openDraw()
+            }
+            actionsRow.addView(drawActionBtn)
+            actionsRow.addView(makeActionChip("Share", dp) {
+                hideSheet()
+                shareCurrent()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = (8 * dp).toInt() }
+            })
+            actionsRow.addView(makeActionChip("Delete", dp) {
+                hideSheet()
+                deleteCurrent()
+            }.apply {
+                setTextColor(Color.parseColor("#FF6B6B"))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = (8 * dp).toInt() }
+            })
+            actionsRow.addView(View(this@ViewerActivity), LinearLayout.LayoutParams(0, 1, 1f))
+            actionsRow.addView(makeActionChip("Close", dp) { hideSheet() })
+            addView(actionsRow)
+
+            detailText = TextView(this@ViewerActivity).apply {
+                setTextColor(Color.parseColor("#D4D4D8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setLineSpacing(4 * dp, 1f)
+                setPadding(0, (14 * dp).toInt(), 0, 0)
+            }
+            addView(detailText)
+        }
+        root.addView(detailSheet, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM
+        ))
+
         root.setOnApplyWindowInsetsListener { _, insets ->
             val top = if (Build.VERSION.SDK_INT >= 30) {
                 insets.getInsets(WindowInsets.Type.statusBars()).top
@@ -190,8 +260,71 @@ class ViewerActivity : Activity() {
         }
 
     private fun toggleChrome() {
+        if (sheetVisible) {
+            hideSheet()
+            return
+        }
         chromeVisible = !chromeVisible
         topBar.visibility = if (chromeVisible) View.VISIBLE else View.GONE
+    }
+
+    private fun showSheet() {
+        val item = items.getOrNull(currentIndex) ?: return
+        val fileName = item.filePath.substringAfterLast('/', "—")
+        val sizeStr = if (item.filePath.isNotEmpty()) {
+            val bytes = try { File(item.filePath).length() } catch (_: Throwable) { 0L }
+            formatSize(bytes)
+        } else "—"
+        val res = if (item.width > 0 && item.height > 0) "${item.width} × ${item.height}" else "—"
+        val dateStr = dateFmt.format(Date(item.dateTakenMs))
+        val folder = item.folderPath.ifEmpty { "—" }
+        detailText.text = buildString {
+            append("File: $fileName\n")
+            append("Folder: $folder\n")
+            append("Date: $dateStr\n")
+            append("Size: $sizeStr · $res\n")
+            append("Type: ${item.mimeType}")
+        }
+        drawActionBtn.visibility = if (item.isVideo) View.GONE else View.VISIBLE
+        sheetVisible = true
+        detailSheet.visibility = View.VISIBLE
+    }
+
+    private fun hideSheet() {
+        sheetVisible = false
+        detailSheet.visibility = View.GONE
+    }
+
+    private fun formatSize(bytes: Long): String {
+        if (bytes <= 0L) return "—"
+        val kb = bytes / 1024.0
+        val mb = kb / 1024.0
+        return when {
+            mb >= 1.0 -> String.format(Locale.US, "%.2f MB", mb)
+            kb >= 1.0 -> String.format(Locale.US, "%.0f KB", kb)
+            else -> "$bytes B"
+        }
+    }
+
+    private fun openDraw() {
+        val item = items.getOrNull(currentIndex) ?: return
+        if (item.isVideo) return
+        val name = item.filePath.substringAfterLast('/', "photo.jpg")
+        val intent = Intent(this, DrawActivity::class.java)
+            .putExtra("uri", item.uri.toString())
+            .putExtra("folder", item.folderPath)
+            .putExtra("name", name)
+        startActivity(intent)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (sheetVisible) {
+            hideSheet()
+        } else {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+        }
     }
 
     private fun updateHeader() {
@@ -327,6 +460,7 @@ class ViewerActivity : Activity() {
                     @Suppress("DEPRECATION")
                     overridePendingTransition(0, android.R.anim.fade_out)
                 }
+                onSwipeUp = { showSheet() }
             }
             container.addView(image)
 
