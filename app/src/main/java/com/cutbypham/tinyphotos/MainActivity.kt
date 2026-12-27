@@ -262,7 +262,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.argb(235, 0, 0, 0), Color.argb(150, 0, 0, 0), Color.argb(0, 0, 0, 0))
+                intArrayOf(Color.BLACK, Color.BLACK, Color.argb(225, 0, 0, 0), Color.argb(0, 0, 0, 0))
             )
         }
 
