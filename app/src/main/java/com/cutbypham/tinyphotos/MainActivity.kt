@@ -991,13 +991,28 @@ class MainActivity : Activity() {
     private fun setColumns(newCount: Int) {
         val clamped = newCount.coerceIn(1, 5)
         if (clamped == spanCount) return
+
+        val topChild = recycler.getChildAt(0)
+        val topPos = if (topChild != null) {
+            recycler.getChildAdapterPosition(topChild).coerceAtLeast(0)
+        } else 0
+
         spanCount = clamped
         getSharedPreferences("tiny_prefs", MODE_PRIVATE).edit().putInt("cols", spanCount).apply()
-        layoutManager.spanCount = spanCount
         updateColumnWidth()
-        layoutManager.invalidateSpanAssignments()
-        adapter.notifyDataSetChanged()
+
+        // Fresh LayoutManager + reattach adapter guarantees zero stale span assignments or left-shifted tiles
+        val freshLm = StaggeredGridLayoutManager(spanCount, StaggeredGridLayoutManager.VERTICAL).apply {
+            gapStrategy = StaggeredGridLayoutManager.GAP_HANDLING_NONE
+        }
+        layoutManager = freshLm
+        recycler.recycledViewPool.clear()
+        recycler.layoutManager = freshLm
+        recycler.adapter = adapter
         recycler.invalidateItemDecorations()
+        if (topPos in adapter.rows.indices) {
+            freshLm.scrollToPositionWithOffset(topPos, 0)
+        }
 
         // Tactile tick + transient fade-out pill
         recycler.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
