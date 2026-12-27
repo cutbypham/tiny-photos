@@ -4,20 +4,17 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Top-left tall river tile -->
+    <!-- Left tall pill -->
     <path
         android:fillColor="#F4F4F5"
-        android:pathData="M34,29h15a5,5 0,0 1,5 5v20a5,5 0,0 1,-5 5h-15a5,5 0,0 1,-5 -5v-20a5,5 0,0 1,5 -5z" />
-    <!-- Top-right short river tile -->
+        android:pathData="M37,33h13a4,4 0,0 1,4 4v34a4,4 0,0 1,-4 4h-13a4,4 0,0 1,-4 -4v-34a4,4 0,0 1,4 -4z" />
+    <!-- Top-right small block -->
     <path
-        android:fillColor="#38BDF8"
-        android:pathData="M62,29h12a5,5 0,0 1,5 5v10a5,5 0,0 1,-5 5h-12a5,5 0,0 1,-5 -5v-10a5,5 0,0 1,5 -5z" />
-    <!-- Bottom-left short river tile -->
+        android:fillColor="#F4F4F5"
+        android:fillAlpha="0.55"
+        android:pathData="M62,33h9a4,4 0,0 1,4 4v10a4,4 0,0 1,-4 4h-9a4,4 0,0 1,-4 -4v-10a4,4 0,0 1,4 -4z" />
+    <!-- Bottom-right block -->
     <path
-        android:fillColor="#52525B"
-        android:pathData="M34,62h15a5,5 0,0 1,5 5v7a5,5 0,0 1,-5 5h-15a5,5 0,0 1,-5 -5v-7a5,5 0,0 1,5 -5z" />
-    <!-- Bottom-right tall river tile -->
-    <path
-        android:fillColor="#D4D4D8"
-        android:pathData="M62,52h12a5,5 0,0 1,5 5v17a5,5 0,0 1,-5 5h-12a5,5 0,0 1,-5 -5v-17a5,5 0,0 1,5 -5z" />
+        android:fillColor="#F4F4F5"
+        android:pathData="M62,55h9a4,4 0,0 1,4 4v12a4,4 0,0 1,-4 4h-9a4,4 0,0 1,-4 -4v-12a4,4 0,0 1,4 -4z" />
 </vector>
