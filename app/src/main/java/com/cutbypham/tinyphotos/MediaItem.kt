@@ -69,6 +69,7 @@ object MediaStoreRepo {
             arrayOf(
                 MediaStore.MediaColumns._ID,
                 MediaStore.MediaColumns.MIME_TYPE,
+                MediaStore.MediaColumns.DATE_TAKEN,
                 MediaStore.MediaColumns.DATE_ADDED,
                 MediaStore.MediaColumns.DATE_MODIFIED,
                 MediaStore.MediaColumns.WIDTH,
@@ -80,6 +81,7 @@ object MediaStoreRepo {
             arrayOf(
                 MediaStore.MediaColumns._ID,
                 MediaStore.MediaColumns.MIME_TYPE,
+                MediaStore.MediaColumns.DATE_TAKEN,
                 MediaStore.MediaColumns.DATE_ADDED,
                 MediaStore.MediaColumns.DATE_MODIFIED,
                 MediaStore.MediaColumns.WIDTH,
@@ -93,10 +95,11 @@ object MediaStoreRepo {
             projection,
             null,
             null,
-            "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+            "${MediaStore.MediaColumns.DATE_TAKEN} DESC, ${MediaStore.MediaColumns.DATE_ADDED} DESC"
         )?.use { c ->
             val idIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
             val mimeIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
+            val takenIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
             val addedIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
             val modIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
             val wIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.WIDTH)
@@ -107,9 +110,14 @@ object MediaStoreRepo {
             while (c.moveToNext()) {
                 val id = c.getLong(idIdx)
                 val mime = c.getString(mimeIdx) ?: if (isVideo) "video/*" else "image/*"
+                val takenMs = if (takenIdx >= 0 && !c.isNull(takenIdx)) c.getLong(takenIdx) else 0L
                 val dateAddedSec = c.getLong(addedIdx)
                 val dateModSec = c.getLong(modIdx)
-                val rawDateMs = maxOf(dateAddedSec, dateModSec) * 1000L
+                val rawDateMs = when {
+                    takenMs > 0L -> takenMs
+                    dateAddedSec > 0L -> dateAddedSec * 1000L
+                    else -> dateModSec * 1000L
+                }
                 val rawW = c.getInt(wIdx)
                 val rawH = c.getInt(hIdx)
                 val orientation = c.getInt(oIdx)

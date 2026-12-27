@@ -16,6 +16,8 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.WindowInsets
 import android.widget.FrameLayout
@@ -41,6 +43,9 @@ class MainActivity : Activity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var spanCount = 3
     private var gapPx = 4
+    private var pinchAccum = 1f
+    private var lastPinchChangeMs = 0L
+    private lateinit var scaleDetector: ScaleGestureDetector
 
     private val observer = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) {
@@ -55,8 +60,31 @@ class MainActivity : Activity() {
         val dp = resources.displayMetrics.density
         gapPx = (2f * dp).toInt().coerceAtLeast(2)
 
-        spanCount = getSharedPreferences("tiny_prefs", MODE_PRIVATE).getInt("cols", 3).coerceIn(2, 4)
+        spanCount = getSharedPreferences("tiny_prefs", MODE_PRIVATE).getInt("cols", 3).coerceIn(1, 5)
         loader = ThumbLoader(contentResolver)
+
+        scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                pinchAccum = 1f
+                return true
+            }
+
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                val now = System.currentTimeMillis()
+                if (now - lastPinchChangeMs < 180L) return true
+                pinchAccum *= detector.scaleFactor
+                if (pinchAccum >= 1.28f && spanCount > 1) {
+                    setColumns(spanCount - 1)
+                    pinchAccum = 1f
+                    lastPinchChangeMs = now
+                } else if (pinchAccum <= 0.78f && spanCount < 5) {
+                    setColumns(spanCount + 1)
+                    pinchAccum = 1f
+                    lastPinchChangeMs = now
+                }
+                return true
+            }
+        })
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#0A0A0A"))
@@ -88,6 +116,16 @@ class MainActivity : Activity() {
                 ) {
                     val h = gapPx / 2
                     outRect.set(h, h, h, h)
+                }
+            })
+            addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
+                override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
+                    scaleDetector.onTouchEvent(e)
+                    return e.pointerCount >= 2 || scaleDetector.isInProgress
+                }
+
+                override fun onTouchEvent(rv: RecyclerView, e: MotionEvent) {
+                    scaleDetector.onTouchEvent(e)
                 }
             })
         }
@@ -221,11 +259,20 @@ class MainActivity : Activity() {
     }
 
     private fun cycleColumns() {
-        spanCount = when (spanCount) {
+        val next = when (spanCount) {
+            1 -> 2
             2 -> 3
             3 -> 4
+            4 -> 5
             else -> 2
         }
+        setColumns(next)
+    }
+
+    private fun setColumns(newCount: Int) {
+        val clamped = newCount.coerceIn(1, 5)
+        if (clamped == spanCount) return
+        spanCount = clamped
         getSharedPreferences("tiny_prefs", MODE_PRIVATE).edit().putInt("cols", spanCount).apply()
         colsButton.text = "${spanCount}col"
         layoutManager.spanCount = spanCount
