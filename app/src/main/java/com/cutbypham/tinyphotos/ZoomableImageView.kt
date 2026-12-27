@@ -19,7 +19,7 @@ class ZoomableImageView(context: Context) : ImageView(context) {
     var onSwipeDownProgress: ((Float) -> Unit)? = null
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private val dismissThresholdPx = 120f * context.resources.displayMetrics.density
+    private val dismissThresholdPx = 52f * context.resources.displayMetrics.density
 
     private val matrixValues = FloatArray(9)
     private val imgMatrix = Matrix()
