@@ -572,13 +572,18 @@ class MainActivity : Activity() {
 
     private fun rebuildFolderPills() {
         val dp = resources.displayMetrics.density
-        val folderNames = allItems
+        val usePrefs = getSharedPreferences("tiny_folder_uses", MODE_PRIVATE)
+        val counts = allItems
             .map { it.folderPath.substringAfterLast('/', it.folderPath) }
             .filter { it.isNotEmpty() }
             .groupingBy { it }
             .eachCount()
-            .entries
-            .sortedByDescending { it.value }
+
+        val folderNames = counts.entries
+            .sortedWith(
+                compareByDescending<Map.Entry<String, Int>> { usePrefs.getInt(it.key, 0) }
+                    .thenByDescending { it.value }
+            )
             .map { it.key }
 
         if (folderNames.size <= 1) {
@@ -604,6 +609,10 @@ class MainActivity : Activity() {
                 setOnClickListener {
                     if (activeFolder != name) {
                         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        if (name != FOLDER_ALL) {
+                            val prev = usePrefs.getInt(name, 0)
+                            usePrefs.edit().putInt(name, prev + 1).apply()
+                        }
                         activeFolder = name
                         applyFilter()
                         rebuildFolderPills()
