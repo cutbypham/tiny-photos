@@ -269,26 +269,7 @@ class ViewerActivity : Activity() {
     }
 
     private fun moveToTinyTrash(item: MediaItem) {
-        try {
-            val src = if (item.filePath.isNotEmpty()) File(item.filePath) else null
-            if (src != null && src.exists()) {
-                val trashDir = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM),
-                    ".tiny_trash"
-                )
-                if (!trashDir.exists()) trashDir.mkdirs()
-                val dest = File(trashDir, "${System.currentTimeMillis()}_${src.name}")
-                val moved = src.renameTo(dest)
-                if (moved) {
-                    dest.setLastModified(System.currentTimeMillis())
-                } else {
-                    src.delete()
-                }
-            }
-            try {
-                contentResolver.delete(item.uri, null, null)
-            } catch (_: Throwable) {}
-        } catch (_: Throwable) {
+        if (!TrashStore.moveToTrash(this, item)) {
             Toast.makeText(this, "Could not move to trash", Toast.LENGTH_SHORT).show()
         }
     }

@@ -36,6 +36,7 @@ class MainActivity : Activity() {
     private lateinit var recycler: RecyclerView
     private lateinit var layoutManager: StaggeredGridLayoutManager
     private lateinit var countLabel: TextView
+    private lateinit var trashButton: TextView
     private lateinit var emptyView: LinearLayout
     private lateinit var emptyTitle: TextView
     private lateinit var emptyButton: TextView
@@ -161,6 +162,17 @@ class MainActivity : Activity() {
         }
         header.addView(countLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
+        trashButton = TextView(this).apply {
+            text = "Trash"
+            setTextColor(Color.parseColor("#8A8A8A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding((10 * dp).toInt(), (5 * dp).toInt(), (8 * dp).toInt(), (5 * dp).toInt())
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, TrashActivity::class.java))
+            }
+        }
+        header.addView(trashButton)
+
         root.addView(header, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -238,15 +250,7 @@ class MainActivity : Activity() {
     private fun cleanupOldTrash() {
         queryPool.execute {
             try {
-                val trashDir = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM),
-                    ".tiny_trash"
-                )
-                if (!trashDir.isDirectory) return@execute
-                val cutoff = System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L
-                trashDir.listFiles()?.forEach { f ->
-                    if (f.isFile && f.lastModified() < cutoff) f.delete()
-                }
+                TrashStore.cleanupOld(this)
             } catch (_: Throwable) {}
         }
     }
@@ -317,8 +321,10 @@ class MainActivity : Activity() {
     private fun reloadMedia() {
         queryPool.execute {
             val data = MediaStoreRepo.queryAll(contentResolver)
+            val trashCount = try { TrashStore.count() } catch (_: Throwable) { 0 }
             mainHandler.post {
                 if (isFinishing || isDestroyed) return@post
+                trashButton.text = if (trashCount > 0) "Trash · $trashCount" else "Trash"
                 adapter.items = data
                 adapter.notifyDataSetChanged()
                 countLabel.text = if (data.isEmpty()) "" else "${data.size}"
