@@ -14,6 +14,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.provider.MediaStore
 import android.text.Editable
 import android.text.TextWatcher
@@ -103,6 +105,7 @@ class MainActivity : Activity() {
     private var pinchAccum = 1f
     private var lastPinchChangeMs = 0L
     private var isScrubbing = false
+    private var lastScrubDate = ""
     private var isDragSelecting = false
     private var dragStartPos = -1
     private var dragLastPos = -1
@@ -465,6 +468,10 @@ class MainActivity : Activity() {
                 if (adapter.rows.isEmpty()) return@setOnTouchListener false
                 when (ev.actionMasked) {
                     MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                            lastScrubDate = ""
+                            buzz(30L)
+                        }
                         isScrubbing = true
                         scrollThumb.animate().cancel()
                         scrollThumb.alpha = 1f
@@ -478,6 +485,7 @@ class MainActivity : Activity() {
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         isScrubbing = false
+                        lastScrubDate = ""
                         scheduleHideScrub()
                         true
                     }
@@ -825,7 +833,14 @@ class MainActivity : Activity() {
                 null -> 0L
             }
             if (dateMs > 0L) {
-                dateBubble.text = monthFmt.format(Date(dateMs))
+                val label = monthFmt.format(Date(dateMs))
+                if (label != lastScrubDate) {
+                    if (lastScrubDate.isNotEmpty()) {
+                        buzz(20L)
+                    }
+                    lastScrubDate = label
+                }
+                dateBubble.text = label
                 dateBubble.y = thumbY + (scrollThumb.height - dateBubble.height) * 0.5f
                 dateBubble.animate().cancel()
                 dateBubble.visibility = View.VISIBLE
@@ -833,6 +848,17 @@ class MainActivity : Activity() {
             }
         }
         scheduleHideScrub()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun buzz(durationMs: Long) {
+        try {
+            val vibrator = getSystemService(VIBRATOR_SERVICE) as? Vibrator ?: return
+            vibrator.vibrate(
+                VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE)
+            )
+        } catch (_: Exception) {
+        }
     }
 
     private fun scheduleHideScrub() {
