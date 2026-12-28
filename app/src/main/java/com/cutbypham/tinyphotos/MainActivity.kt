@@ -51,6 +51,7 @@ class MainActivity : Activity() {
     private lateinit var adapter: RiverAdapter
     private lateinit var recycler: RecyclerView
     private lateinit var layoutManager: StaggeredGridLayoutManager
+    private lateinit var rootView: FrameLayout
     private lateinit var topContainer: LinearLayout
     private lateinit var searchBar: LinearLayout
     private lateinit var searchInput: EditText
@@ -117,6 +118,9 @@ class MainActivity : Activity() {
     private lateinit var scaleDetector: ScaleGestureDetector
     private var backCallback: OnBackInvokedCallback? = null
     private var lastTrashCount = 0
+    private var wasImeVisible = false
+    private val searchBarLoc = IntArray(2)
+    private val searchBarRect = Rect()
 
     private val observer = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) {
@@ -160,7 +164,10 @@ class MainActivity : Activity() {
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
+            isFocusable = true
+            isFocusableInTouchMode = true
         }
+        rootView = root
 
         layoutManager = StaggeredGridLayoutManager(spanCount, StaggeredGridLayoutManager.VERTICAL).apply {
             gapStrategy = StaggeredGridLayoutManager.GAP_HANDLING_NONE
@@ -301,6 +308,14 @@ class MainActivity : Activity() {
                 background = null
                 imeOptions = EditorInfo.IME_ACTION_SEARCH
                 setPadding(0, (5 * dp).toInt(), 0, (5 * dp).toInt())
+                setOnEditorActionListener { _, actionId, _ ->
+                    if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+                        clearSearchFocus(hideKeyboard = true)
+                        true
+                    } else {
+                        false
+                    }
+                }
                 addTextChangedListener(object : TextWatcher {
                     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
@@ -569,6 +584,16 @@ class MainActivity : Activity() {
             } else {
                 @Suppress("DEPRECATION") insets.systemWindowInsetBottom
             }
+            val imeVisible = if (Build.VERSION.SDK_INT >= 30) {
+                insets.isVisible(WindowInsets.Type.ime())
+            } else {
+                @Suppress("DEPRECATION")
+                (insets.systemWindowInsetBottom - insets.stableInsetBottom) > (100 * dp).toInt()
+            }
+            if (wasImeVisible && !imeVisible) {
+                clearSearchFocus(hideKeyboard = false)
+            }
+            wasImeVisible = imeVisible
             topContainer.setPadding(0, top, 0, 0)
             header.setPadding((12 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
             selBar.setPadding((12 * dp).toInt(), top + (8 * dp).toInt(), (10 * dp).toInt(), (14 * dp).toInt())
@@ -697,13 +722,38 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && searchInput.hasFocus()) {
+            searchBar.getLocationOnScreen(searchBarLoc)
+            searchBarRect.set(
+                searchBarLoc[0],
+                searchBarLoc[1],
+                searchBarLoc[0] + searchBar.width,
+                searchBarLoc[1] + searchBar.height
+            )
+            if (!searchBarRect.contains(ev.rawX.toInt(), ev.rawY.toInt())) {
+                clearSearchFocus(hideKeyboard = true)
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun clearSearchFocus(hideKeyboard: Boolean) {
+        if (searchInput.hasFocus()) {
+            searchInput.clearFocus()
+            rootView.requestFocus()
+        }
+        if (hideKeyboard) {
+            val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(searchInput.windowToken, 0)
+        }
+    }
+
     private fun closeSearch() {
         searchMode = false
         searchQuery = ""
         searchInput.setText("")
-        searchInput.clearFocus()
-        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
-        imm?.hideSoftInputFromWindow(searchInput.windowToken, 0)
+        clearSearchFocus(hideKeyboard = true)
         clearSearchBtn.visibility = View.GONE
         unregisterBackCallback()
         applyFilter()
