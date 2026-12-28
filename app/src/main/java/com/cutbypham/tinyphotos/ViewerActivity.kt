@@ -97,12 +97,48 @@ class ViewerActivity : Activity() {
             window.setDecorFitsSystemWindows(false)
         }
 
-        items = MediaStoreRepo.items.toMutableList()
-        if (items.isEmpty()) {
-            finish()
-            return
+        val externalUri = if (
+            intent.action == Intent.ACTION_VIEW ||
+            intent.action == "com.android.camera.action.REVIEW" ||
+            intent.action == "android.provider.action.REVIEW"
+        ) intent.data else null
+
+        if (externalUri != null) {
+            val all = try { MediaStoreRepo.queryAll(contentResolver) } catch (_: Throwable) { emptyList() }
+            val matchIdx = all.indexOfFirst {
+                it.uri == externalUri ||
+                    (it.id.toString() == externalUri.lastPathSegment)
+            }
+            if (matchIdx >= 0) {
+                items = all.toMutableList()
+                currentIndex = matchIdx
+            } else {
+                val mime = intent.type ?: contentResolver.getType(externalUri) ?: "image/*"
+                val isVideo = mime.startsWith("video/")
+                items = mutableListOf(
+                    MediaItem(
+                        id = System.currentTimeMillis(),
+                        uri = externalUri,
+                        mimeType = mime,
+                        isVideo = isVideo,
+                        dateTakenMs = System.currentTimeMillis(),
+                        width = 0,
+                        height = 0,
+                        durationMs = 0L,
+                        folderPath = "",
+                        filePath = ""
+                    )
+                )
+                currentIndex = 0
+            }
+        } else {
+            items = MediaStoreRepo.items.toMutableList()
+            if (items.isEmpty()) {
+                finish()
+                return
+            }
+            currentIndex = intent.getIntExtra("index", 0).coerceIn(0, items.lastIndex)
         }
-        currentIndex = intent.getIntExtra("index", 0).coerceIn(0, items.lastIndex)
         loader = ThumbLoader(contentResolver)
 
         val dp = resources.displayMetrics.density
