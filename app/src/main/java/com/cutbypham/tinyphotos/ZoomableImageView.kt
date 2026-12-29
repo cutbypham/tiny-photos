@@ -1,5 +1,7 @@
 package com.cutbypham.tinyphotos
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
@@ -150,12 +152,13 @@ class ZoomableImageView(context: Context) : ImageView(context) {
             return
         }
         super.setImageBitmap(bm)
-        val sx = oldW / bm.width.toFloat()
-        val sy = oldH / bm.height.toFloat()
+        val s = minOf(oldW / bm.width.toFloat(), oldH / bm.height.toFloat())
         baseScale = minOf(width.toFloat() / bm.width.toFloat(), height.toFloat() / bm.height.toFloat())
-        imgMatrix.preScale(sx, sy)
+        imgMatrix.preScale(s, s)
         fixTranslation()
         imageMatrix = imgMatrix
+        imgMatrix.getValues(matrixValues)
+        currentScale = (matrixValues[Matrix.MSCALE_X] / baseScale).coerceIn(minScale, maxScale)
     }
 
     override fun setImageDrawable(drawable: Drawable?) {
@@ -252,6 +255,18 @@ class ZoomableImageView(context: Context) : ImageView(context) {
                 imageMatrix = imgMatrix
                 currentScale = startScale + (targetScale - startScale) * f
             }
+            addListener(object : AnimatorListenerAdapter() {
+                private var canceled = false
+                override fun onAnimationCancel(animation: Animator) {
+                    canceled = true
+                }
+                override fun onAnimationEnd(animation: Animator) {
+                    zoomAnimator = null
+                    if (!canceled && targetScale <= 1.01f) {
+                        fitToView()
+                    }
+                }
+            })
             start()
         }
     }
@@ -312,22 +327,28 @@ class ZoomableImageView(context: Context) : ImageView(context) {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            cancelAnimations()
+            downX = event.x
+            downY = event.y
+            lastX = event.x
+            lastY = event.y
+            isDragging = false
+            isSwipingDown = false
+            isSwipingUp = false
+            dismissTicked = false
+            parent?.requestDisallowInterceptTouchEvent(currentScale > 1.02f)
+        }
+
         scaleDetector.onTouchEvent(event)
         gestureDetector.onTouchEvent(event)
 
+        if (zoomAnimator?.isRunning == true) {
+            parent?.requestDisallowInterceptTouchEvent(true)
+            return true
+        }
+
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                cancelAnimations()
-                downX = event.x
-                downY = event.y
-                lastX = event.x
-                lastY = event.y
-                isDragging = false
-                isSwipingDown = false
-                isSwipingUp = false
-                dismissTicked = false
-                parent?.requestDisallowInterceptTouchEvent(currentScale > 1.02f)
-            }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 if (isSwipingDown) cancelSwipeDown()
                 parent?.requestDisallowInterceptTouchEvent(true)

@@ -1300,6 +1300,11 @@ class ViewerActivity : Activity() {
             val scaleDetector = ScaleGestureDetector(
                 parent.context,
                 object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                        textureView.animate().cancel()
+                        return true
+                    }
+
                     override fun onScale(detector: ScaleGestureDetector): Boolean {
                         val prev = holder.videoScale
                         val next = (prev * detector.scaleFactor).coerceIn(1f, 4f)
@@ -1368,6 +1373,7 @@ class ViewerActivity : Activity() {
                     }
 
                     override fun onDoubleTap(e: MotionEvent): Boolean {
+                        textureView.animate().cancel()
                         if (holder.videoScale > 1.05f) {
                             holder.videoScale = 1f
                             holder.videoTx = 0f
