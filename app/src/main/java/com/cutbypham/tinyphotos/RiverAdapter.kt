@@ -12,7 +12,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
-import androidx.recyclerview.widget.StaggeredGridLayoutManager
 
 sealed class RiverRow {
     class Header(
@@ -80,12 +79,10 @@ class RiverAdapter(
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding((10 * dp).toInt(), (10 * dp).toInt(), (2 * dp).toInt(), (2 * dp).toInt())
-                layoutParams = StaggeredGridLayoutManager.LayoutParams(
+                layoutParams = RecyclerView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    isFullSpan = true
-                }
+                )
             }
             val title = TextView(ctx).apply {
                 setTextColor(Color.parseColor("#E4E4E7"))
@@ -119,7 +116,7 @@ class RiverAdapter(
 
         val root = FrameLayout(ctx).apply {
             setBackgroundColor(Color.parseColor("#0D0D0D"))
-            layoutParams = StaggeredGridLayoutManager.LayoutParams(
+            layoutParams = RecyclerView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
@@ -240,11 +237,6 @@ class RiverAdapter(
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         val row = rows[position]
         if (holder is HeaderHolder && row is RiverRow.Header) {
-            val lp = holder.root.layoutParams as? StaggeredGridLayoutManager.LayoutParams
-            if (lp != null && !lp.isFullSpan) {
-                lp.isFullSpan = true
-                holder.root.layoutParams = lp
-            }
             holder.title.text = row.label
             bindHeaderSelection(holder, row)
             return
@@ -253,21 +245,6 @@ class RiverAdapter(
         val tile = holder as TileHolder
         val media = row as RiverRow.Media
         val item = media.item
-        val tileHeight = (columnWidthPx * item.heightRatio).toInt().coerceAtLeast(100)
-
-        val lp = tile.root.layoutParams as? StaggeredGridLayoutManager.LayoutParams
-        if (lp != null) {
-            if (lp.height != tileHeight || lp.isFullSpan) {
-                lp.height = tileHeight
-                lp.isFullSpan = false
-                tile.root.layoutParams = lp
-            }
-        } else {
-            tile.root.layoutParams = StaggeredGridLayoutManager.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                tileHeight
-            ).apply { isFullSpan = false }
-        }
 
         if (item.isVideo && item.durationMs > 0) {
             tile.badge.text = item.formattedDuration()

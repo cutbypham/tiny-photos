@@ -39,7 +39,6 @@ import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.recyclerview.widget.RecyclerView
-import androidx.recyclerview.widget.StaggeredGridLayoutManager
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -57,7 +56,7 @@ class MainActivity : Activity() {
     private lateinit var loader: ThumbLoader
     private lateinit var adapter: RiverAdapter
     private lateinit var recycler: RecyclerView
-    private lateinit var layoutManager: StaggeredGridLayoutManager
+    private lateinit var layoutManager: RiverLayoutManager
     private lateinit var rootView: FrameLayout
     private lateinit var topContainer: LinearLayout
     private lateinit var searchBar: LinearLayout
@@ -118,6 +117,9 @@ class MainActivity : Activity() {
         applyFilter()
     }
     private var lastFilterSignature: Int = 0
+    private var lastAppliedFolder: String = FOLDER_ALL
+    private var lastAppliedQuery: String = ""
+    private var twoFingerScaleActive = false
 
     private var allItems: List<MediaItem> = emptyList()
     private var activeFolder: String = FOLDER_ALL
@@ -172,11 +174,13 @@ class MainActivity : Activity() {
 
         scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                if (!twoFingerScaleActive) return false
                 pinchAccum = 1f
                 return true
             }
 
             override fun onScale(detector: ScaleGestureDetector): Boolean {
+                if (!twoFingerScaleActive) return false
                 val now = System.currentTimeMillis()
                 if (now - lastPinchChangeMs < 180L) return true
                 pinchAccum *= detector.scaleFactor
@@ -191,7 +195,10 @@ class MainActivity : Activity() {
                 }
                 return true
             }
-        })
+        }).apply {
+            isQuickScaleEnabled = false
+            isStylusScaleEnabled = false
+        }
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -199,10 +206,6 @@ class MainActivity : Activity() {
             isFocusableInTouchMode = true
         }
         rootView = root
-
-        layoutManager = StaggeredGridLayoutManager(spanCount, StaggeredGridLayoutManager.VERTICAL).apply {
-            gapStrategy = StaggeredGridLayoutManager.GAP_HANDLING_NONE
-        }
 
         adapter = RiverAdapter(
             loader = loader,
@@ -252,6 +255,8 @@ class MainActivity : Activity() {
             }
         )
 
+        layoutManager = RiverLayoutManager(spanCount, gapPx) { adapter.rows }
+
         recycler = RecyclerView(this).apply {
             layoutManager = this@MainActivity.layoutManager
             adapter = this@MainActivity.adapter
@@ -259,25 +264,21 @@ class MainActivity : Activity() {
             setHasFixedSize(false)
             itemAnimator = null
             setItemViewCacheSize(24)
-            addItemDecoration(object : RecyclerView.ItemDecoration() {
-                override fun getItemOffsets(
-                    outRect: Rect,
-                    view: View,
-                    parent: RecyclerView,
-                    state: RecyclerView.State
-                ) {
-                    val h = gapPx / 2
-                    outRect.set(h, h, h, h)
-                }
-            })
             addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
                 override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
                     if (isDragSelecting) {
                         handleDragSelect(rv, e)
                         return true
                     }
-                    scaleDetector.onTouchEvent(e)
-                    return e.pointerCount >= 2 || scaleDetector.isInProgress
+                    when (e.actionMasked) {
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> twoFingerScaleActive = false
+                        MotionEvent.ACTION_POINTER_UP -> if (e.pointerCount <= 2) twoFingerScaleActive = false
+                        else -> if (e.pointerCount >= 2) twoFingerScaleActive = true
+                    }
+                    if (twoFingerScaleActive || e.pointerCount >= 2 || scaleDetector.isInProgress) {
+                        scaleDetector.onTouchEvent(e)
+                    }
+                    return twoFingerScaleActive && (e.pointerCount >= 2 || scaleDetector.isInProgress)
                 }
 
                 override fun onTouchEvent(rv: RecyclerView, e: MotionEvent) {
@@ -285,7 +286,13 @@ class MainActivity : Activity() {
                         handleDragSelect(rv, e)
                         return
                     }
-                    scaleDetector.onTouchEvent(e)
+                    if (twoFingerScaleActive || e.pointerCount >= 2 || scaleDetector.isInProgress) {
+                        scaleDetector.onTouchEvent(e)
+                    }
+                    when (e.actionMasked) {
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> twoFingerScaleActive = false
+                        MotionEvent.ACTION_POINTER_UP -> if (e.pointerCount <= 2) twoFingerScaleActive = false
+                    }
                 }
             })
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
@@ -718,14 +725,14 @@ class MainActivity : Activity() {
     private fun applyRecyclerPadding() {
         val dp = resources.displayMetrics.density
         val topPad = if (normalTopPad > 0) normalTopPad else statusTopInset + (62 * dp).toInt()
-        recycler.setPadding(gapPx / 2, topPad, gapPx / 2, navBottomInset + (16 * dp).toInt())
+        recycler.setPadding(gapPx, topPad, gapPx, navBottomInset + (16 * dp).toInt())
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         updateColumnWidth()
-        adapter.notifyItemRangeChanged(0, adapter.itemCount)
-        recycler.invalidateItemDecorations()
+        layoutManager.invalidateGeometry(resetHeaderMeasure = true)
+        adapter.notifyDataSetChanged()
         rootView.requestApplyInsets()
     }
 
@@ -952,10 +959,7 @@ class MainActivity : Activity() {
             val pos = if (forcedPos >= 0) {
                 forcedPos.coerceIn(0, adapter.rows.lastIndex)
             } else {
-                val topChild = recycler.getChildAt(0)
-                if (topChild != null) {
-                    recycler.getChildAdapterPosition(topChild).coerceIn(0, adapter.rows.lastIndex)
-                } else 0
+                layoutManager.findFirstVisiblePosition().coerceIn(0, adapter.rows.lastIndex)
             }
             val row = adapter.rows.getOrNull(pos)
             val dateMs = when (row) {
@@ -1175,8 +1179,13 @@ class MainActivity : Activity() {
                     searchCountLabel.visibility = View.GONE
                 }
                 if (newRows != null && sig != lastFilterSignature) {
+                    val filterChanged = folderSnap != lastAppliedFolder || querySnap != lastAppliedQuery
                     lastFilterSignature = sig
+                    lastAppliedFolder = folderSnap
+                    lastAppliedQuery = querySnap
                     adapter.rows = newRows
+                    layoutManager.invalidateGeometry()
+                    if (filterChanged) layoutManager.scrollToTop()
                     adapter.notifyDataSetChanged()
                 }
                 if (filtered.isEmpty()) {
@@ -1416,27 +1425,12 @@ class MainActivity : Activity() {
         val clamped = newCount.coerceIn(1, 5)
         if (clamped == spanCount) return
 
-        val topChild = recycler.getChildAt(0)
-        val topPos = if (topChild != null) {
-            recycler.getChildAdapterPosition(topChild).coerceAtLeast(0)
-        } else 0
-
+        val topPos = layoutManager.findFirstVisiblePosition()
         spanCount = clamped
         getSharedPreferences("tiny_prefs", MODE_PRIVATE).edit().putInt("cols", spanCount).apply()
         updateColumnWidth()
-
-        // Fresh LayoutManager + reattach adapter guarantees zero stale span assignments or left-shifted tiles
-        val freshLm = StaggeredGridLayoutManager(spanCount, StaggeredGridLayoutManager.VERTICAL).apply {
-            gapStrategy = StaggeredGridLayoutManager.GAP_HANDLING_NONE
-        }
-        layoutManager = freshLm
-        recycler.recycledViewPool.clear()
-        recycler.layoutManager = freshLm
-        recycler.adapter = adapter
-        recycler.invalidateItemDecorations()
-        if (topPos in adapter.rows.indices) {
-            freshLm.scrollToPositionWithOffset(topPos, 0)
-        }
+        layoutManager.setSpanCount(spanCount, topPos)
+        adapter.notifyDataSetChanged()
 
         // Tactile tick + transient fade-out pill
         recycler.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
