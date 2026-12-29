@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.Color
 import android.graphics.Rect
@@ -16,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.MediaStore
 import android.text.Editable
 import android.text.TextWatcher
@@ -38,6 +40,7 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.StaggeredGridLayoutManager
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
@@ -45,7 +48,9 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
-import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
 
@@ -57,6 +62,7 @@ class MainActivity : Activity() {
     private lateinit var topContainer: LinearLayout
     private lateinit var searchBar: LinearLayout
     private lateinit var searchInput: EditText
+    private lateinit var searchCountLabel: TextView
     private lateinit var clearSearchBtn: TextView
     private lateinit var trashButton: TextView
     private lateinit var header: LinearLayout
@@ -72,14 +78,22 @@ class MainActivity : Activity() {
     private lateinit var emptyButton: TextView
     private lateinit var updatePill: LinearLayout
     private lateinit var updateLabel: TextView
+    private lateinit var undoPill: LinearLayout
+    private lateinit var undoLabel: TextView
 
     private val queryPool = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val filterGen = AtomicInteger(0)
     private val monthFmt = SimpleDateFormat("MMM yyyy", Locale.getDefault())
     private val weekdayFmt = SimpleDateFormat("EEEE", Locale.getDefault())
     private val shortDateFmt = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
     private val fullDateFmt = SimpleDateFormat("EEE, MMM d, yyyy", Locale.getDefault())
     private var visibleMedia: List<MediaItem> = emptyList()
+    private var lastTrashedForUndo: List<TrashedItem> = emptyList()
+    private var normalTopPad = 0
+    private var navBottomInset = 0
+    private var statusTopInset = 0
+
     private val hidePinchRunnable = Runnable {
         pinchPill.animate().alpha(0f).setDuration(220).withEndAction {
             pinchPill.visibility = View.GONE
@@ -91,8 +105,17 @@ class MainActivity : Activity() {
         }.start()
         scrollThumb.animate().alpha(0f).setDuration(240).start()
     }
+    private val hideUndoRunnable = Runnable {
+        undoPill.animate().alpha(0f).setDuration(220).withEndAction {
+            undoPill.visibility = View.GONE
+            lastTrashedForUndo = emptyList()
+        }.start()
+    }
     private val reloadDebouncedRunnable = Runnable {
         if (hasPermission()) reloadMedia()
+    }
+    private val filterDebouncedRunnable = Runnable {
+        applyFilter()
     }
     private var lastFilterSignature: Int = 0
 
@@ -109,12 +132,15 @@ class MainActivity : Activity() {
     private var isDragSelecting = false
     private var dragStartPos = -1
     private var dragLastPos = -1
+    private var lastDragX = 0f
+    private var lastDragY = 0f
     private var dragAutoScrollVel = 0
     private val dragPreSelected = HashSet<Long>()
     private val dragScrollRunnable = object : Runnable {
         override fun run() {
             if (!isDragSelecting || dragAutoScrollVel == 0) return
             recycler.scrollBy(0, dragAutoScrollVel)
+            updateDragSelectionAt(recycler, lastDragX, lastDragY)
             mainHandler.postDelayed(this, 16L)
         }
     }
@@ -124,9 +150,11 @@ class MainActivity : Activity() {
     private var wasImeVisible = false
     private val searchBarLoc = IntArray(2)
     private val searchBarRect = Rect()
+    private val rootLoc = IntArray(2)
 
     private val observer = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) {
+            MediaStoreRepo.dirty = true
             mainHandler.removeCallbacks(reloadDebouncedRunnable)
             mainHandler.postDelayed(reloadDebouncedRunnable, 500L)
         }
@@ -140,7 +168,7 @@ class MainActivity : Activity() {
         gapPx = (2f * dp).toInt().coerceAtLeast(2)
 
         spanCount = getSharedPreferences("tiny_prefs", MODE_PRIVATE).getInt("cols", 3).coerceIn(1, 5)
-        loader = ThumbLoader(contentResolver)
+        loader = ThumbLoader.get(this)
 
         scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
@@ -200,7 +228,7 @@ class MainActivity : Activity() {
                 dragPreSelected.addAll(adapter.selectedIds)
                 visibleMedia.getOrNull(mediaIdx)?.let { adapter.selectedIds.add(it.id) }
                 updateSelectionBar()
-                adapter.notifyDataSetChanged()
+                notifySelectionChanged()
                 recycler.parent?.requestDisallowInterceptTouchEvent(true)
             },
             onToggleDay = { mediaIds ->
@@ -220,7 +248,7 @@ class MainActivity : Activity() {
                     adapter.selectedIds.addAll(mediaIds)
                 }
                 updateSelectionBar()
-                adapter.notifyDataSetChanged()
+                notifySelectionChanged()
             }
         )
 
@@ -262,7 +290,7 @@ class MainActivity : Activity() {
             })
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
-                    if (!isScrubbing && kotlin.math.abs(dy) > 2) {
+                    if (!isScrubbing && abs(dy) > 2) {
                         updateScrollThumbAndBubble(showBubble = false)
                     }
                 }
@@ -280,6 +308,12 @@ class MainActivity : Activity() {
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(Color.BLACK, Color.BLACK, Color.argb(225, 0, 0, 0), Color.argb(0, 0, 0, 0))
             )
+            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                if (!adapter.selectionMode && height > 0 && height != normalTopPad) {
+                    normalTopPad = height
+                    applyRecyclerPadding()
+                }
+            }
         }
 
         header = LinearLayout(this).apply {
@@ -326,12 +360,25 @@ class MainActivity : Activity() {
                         searchQuery = s?.toString()?.trim() ?: ""
                         searchMode = searchQuery.isNotEmpty()
                         clearSearchBtn.visibility = if (searchMode) View.VISIBLE else View.GONE
+                        searchCountLabel.visibility = if (searchMode) View.VISIBLE else View.GONE
                         if (searchMode) registerBackCallback() else unregisterBackCallback()
-                        applyFilter()
+                        mainHandler.removeCallbacks(filterDebouncedRunnable)
+                        if (searchQuery.isEmpty()) {
+                            applyFilter()
+                        } else {
+                            mainHandler.postDelayed(filterDebouncedRunnable, 90L)
+                        }
                     }
                 })
             }
             addView(searchInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            searchCountLabel = TextView(this@MainActivity).apply {
+                setTextColor(Color.parseColor("#71717A"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setPadding((4 * dp).toInt(), 0, (2 * dp).toInt(), 0)
+                visibility = View.GONE
+            }
+            addView(searchCountLabel)
             clearSearchBtn = TextView(this@MainActivity).apply {
                 text = "×"
                 setTextColor(Color.parseColor("#A1A1AA"))
@@ -470,14 +517,16 @@ class MainActivity : Activity() {
                     MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
                         if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
                             lastScrubDate = ""
-                            buzz(30L)
+                            buzz(isInitial = true)
                         }
                         isScrubbing = true
                         scrollThumb.animate().cancel()
                         scrollThumb.alpha = 1f
+                        root.getLocationOnScreen(rootLoc)
+                        val localY = ev.rawY - rootLoc[1]
                         val topBound = recycler.paddingTop.toFloat()
                         val botBound = (root.height - recycler.paddingBottom - thumbH).toFloat().coerceAtLeast(topBound + 1f)
-                        val frac = ((ev.rawY - topBound) / (botBound - topBound)).coerceIn(0f, 1f)
+                        val frac = ((localY - topBound) / (botBound - topBound)).coerceIn(0f, 1f)
                         val targetPos = (frac * (adapter.rows.size - 1)).toInt().coerceIn(0, adapter.rows.lastIndex)
                         layoutManager.scrollToPositionWithOffset(targetPos, 0)
                         updateScrollThumbAndBubble(showBubble = true, forcedPos = targetPos, forcedFrac = frac)
@@ -535,6 +584,38 @@ class MainActivity : Activity() {
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
+        // Undo trash pill
+        undoPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            alpha = 0f
+            setPadding((14 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
+            background = GradientDrawable().apply {
+                setColor(Color.argb(242, 24, 24, 27))
+                setStroke((1 * dp).toInt().coerceAtLeast(1), Color.parseColor("#3F3F46"))
+                cornerRadius = 999f
+            }
+            undoLabel = TextView(this@MainActivity).apply {
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            }
+            addView(undoLabel)
+            addView(TextView(this@MainActivity).apply {
+                text = "Undo"
+                setTextColor(Color.parseColor("#38BDF8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding((12 * dp).toInt(), (2 * dp).toInt(), (6 * dp).toInt(), (2 * dp).toInt())
+                setOnClickListener { undoLastTrash() }
+            })
+        }
+        root.addView(undoPill, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply { bottomMargin = (24 * dp).toInt() })
+
         // Subtle non-intrusive GitHub release update pill
         updatePill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -551,7 +632,6 @@ class MainActivity : Activity() {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 setOnClickListener {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_URL)))
-                    visibility = View.GONE
                     updatePill.visibility = View.GONE
                 }
             }
@@ -602,13 +682,19 @@ class MainActivity : Activity() {
                 clearSearchFocus(hideKeyboard = false)
             }
             wasImeVisible = imeVisible
+            statusTopInset = top
+            navBottomInset = bottom
             topContainer.setPadding(0, top, 0, 0)
             header.setPadding((12 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
             selBar.setPadding((12 * dp).toInt(), top + (8 * dp).toInt(), (10 * dp).toInt(), (14 * dp).toInt())
-            recycler.setPadding(gapPx / 2, top + (88 * dp).toInt(), gapPx / 2, bottom + (16 * dp).toInt())
+            applyRecyclerPadding()
             (updatePill.layoutParams as FrameLayout.LayoutParams).apply {
                 bottomMargin = bottom + (18 * dp).toInt()
                 updatePill.layoutParams = this
+            }
+            (undoPill.layoutParams as FrameLayout.LayoutParams).apply {
+                bottomMargin = bottom + (18 * dp).toInt()
+                undoPill.layoutParams = this
             }
             insets
         }
@@ -629,8 +715,33 @@ class MainActivity : Activity() {
         checkForUpdate()
     }
 
+    private fun applyRecyclerPadding() {
+        val dp = resources.displayMetrics.density
+        val topPad = if (normalTopPad > 0) normalTopPad else statusTopInset + (62 * dp).toInt()
+        recycler.setPadding(gapPx / 2, topPad, gapPx / 2, navBottomInset + (16 * dp).toInt())
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        updateColumnWidth()
+        adapter.notifyItemRangeChanged(0, adapter.itemCount)
+        recycler.invalidateItemDecorations()
+        rootView.requestApplyInsets()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        loader.trimMemory(level)
+    }
+
     private fun checkForUpdate() {
-        queryPool.execute {
+        val prefs = getSharedPreferences("tiny_prefs", MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val lastCheck = prefs.getLong("last_update_check", 0L)
+        if (now - lastCheck < UPDATE_CHECK_INTERVAL_MS) return
+        prefs.edit().putLong("last_update_check", now).apply()
+
+        Thread {
             try {
                 val url = URL("https://api.github.com/repos/cutbypham/tiny-photos/releases/latest")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -641,7 +752,7 @@ class MainActivity : Activity() {
                 }
                 if (conn.responseCode != 200) {
                     conn.disconnect()
-                    return@execute
+                    return@Thread
                 }
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
                 conn.disconnect()
@@ -650,13 +761,18 @@ class MainActivity : Activity() {
                 if (latestTag.isNotEmpty() && isNewerVersion(latestTag, currentVer)) {
                     mainHandler.post {
                         if (isFinishing || isDestroyed) return@post
-                        updateLabel.text = "Update $latestTag"
-                        updatePill.visibility = View.VISIBLE
+                        if (undoPill.visibility != View.VISIBLE) {
+                            updateLabel.text = "Update $latestTag"
+                            updatePill.visibility = View.VISIBLE
+                        }
                     }
                 }
             } catch (_: Throwable) {
                 // Silently ignore when offline
             }
+        }.apply {
+            isDaemon = true
+            start()
         }
     }
 
@@ -694,8 +810,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun unregisterBackCallback() {
-        if (Build.VERSION.SDK_INT >= 33 && !adapter.selectionMode && !searchMode) {
+    private fun unregisterBackCallback(force: Boolean = false) {
+        if (Build.VERSION.SDK_INT >= 33 && (force || (!adapter.selectionMode && !searchMode))) {
             backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
             backCallback = null
         }
@@ -703,18 +819,31 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (hasPermission()) reloadMedia()
+        if (!hasPermission()) return
+        if (MediaStoreRepo.dirty || allItems.isEmpty()) {
+            reloadMedia()
+        } else {
+            queryPool.execute {
+                val trashCount = try { TrashStore.count() } catch (_: Throwable) { 0 }
+                mainHandler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    lastTrashCount = trashCount
+                    trashButton.text = if (lastTrashCount > 0) "Trash · $lastTrashCount" else "Trash"
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(hidePinchRunnable)
         mainHandler.removeCallbacks(hideScrubRunnable)
+        mainHandler.removeCallbacks(hideUndoRunnable)
         mainHandler.removeCallbacks(dragScrollRunnable)
         mainHandler.removeCallbacks(reloadDebouncedRunnable)
-        unregisterBackCallback()
+        mainHandler.removeCallbacks(filterDebouncedRunnable)
+        unregisterBackCallback(force = true)
         contentResolver.unregisterContentObserver(observer)
         queryPool.shutdownNow()
-        loader.shutdown()
         super.onDestroy()
     }
 
@@ -760,31 +889,31 @@ class MainActivity : Activity() {
     private fun closeSearch() {
         searchMode = false
         searchQuery = ""
+        mainHandler.removeCallbacks(filterDebouncedRunnable)
         searchInput.setText("")
         clearSearchFocus(hideKeyboard = true)
         clearSearchBtn.visibility = View.GONE
+        searchCountLabel.visibility = View.GONE
         unregisterBackCallback()
         applyFilter()
     }
 
     /** Returns true if query matches target via substring or ordered fuzzy subsequence. */
-    private fun fuzzyMatchScore(target: String, query: String): Int {
-        if (query.isEmpty()) return 1
-        val t = target.lowercase(Locale.ROOT)
-        val q = query.lowercase(Locale.ROOT)
-        val subIdx = t.indexOf(q)
+    private fun fuzzyMatchScore(targetLower: String, queryLower: String): Int {
+        if (queryLower.isEmpty()) return 1
+        val subIdx = targetLower.indexOf(queryLower)
         if (subIdx >= 0) {
             return 1000 - subIdx.coerceAtMost(500)
         }
         var qi = 0
         var lastMatch = -2
         var score = 0
-        for (ti in t.indices) {
-            if (t[ti] == q[qi]) {
+        for (ti in targetLower.indices) {
+            if (targetLower[ti] == queryLower[qi]) {
                 score += if (ti == lastMatch + 1) 12 else 4
                 lastMatch = ti
                 qi++
-                if (qi == q.length) return score
+                if (qi == queryLower.length) return score
             }
         }
         return -1
@@ -820,12 +949,14 @@ class MainActivity : Activity() {
         scrollThumb.alpha = 1f
 
         if (showBubble) {
-            val topChild = recycler.getChildAt(0)
-            val pos = if (topChild != null) {
-                recycler.getChildAdapterPosition(topChild).coerceIn(0, adapter.rows.lastIndex)
-            } else if (forcedPos >= 0) {
-                forcedPos
-            } else 0
+            val pos = if (forcedPos >= 0) {
+                forcedPos.coerceIn(0, adapter.rows.lastIndex)
+            } else {
+                val topChild = recycler.getChildAt(0)
+                if (topChild != null) {
+                    recycler.getChildAdapterPosition(topChild).coerceIn(0, adapter.rows.lastIndex)
+                } else 0
+            }
             val row = adapter.rows.getOrNull(pos)
             val dateMs = when (row) {
                 is RiverRow.Media -> row.item.dateTakenMs
@@ -836,12 +967,13 @@ class MainActivity : Activity() {
                 val label = monthFmt.format(Date(dateMs))
                 if (label != lastScrubDate) {
                     if (lastScrubDate.isNotEmpty()) {
-                        buzz(20L)
+                        buzz(isInitial = false)
                     }
                     lastScrubDate = label
                 }
                 dateBubble.text = label
-                dateBubble.y = thumbY + (scrollThumb.height - dateBubble.height) * 0.5f
+                val bubbleH = if (dateBubble.height > 0) dateBubble.height else (30 * resources.displayMetrics.density).toInt()
+                dateBubble.y = thumbY + (scrollThumb.height - bubbleH) * 0.5f
                 dateBubble.animate().cancel()
                 dateBubble.visibility = View.VISIBLE
                 dateBubble.alpha = 1f
@@ -850,13 +982,20 @@ class MainActivity : Activity() {
         scheduleHideScrub()
     }
 
-    @Suppress("DEPRECATION")
-    private fun buzz(durationMs: Long) {
+    private fun buzz(isInitial: Boolean) {
         try {
-            val vibrator = getSystemService(VIBRATOR_SERVICE) as? Vibrator ?: return
-            vibrator.vibrate(
-                VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE)
-            )
+            val vibrator = if (Build.VERSION.SDK_INT >= 31) {
+                (getSystemService(VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(VIBRATOR_SERVICE) as? Vibrator
+            } ?: return
+            val effect = if (isInitial) {
+                VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)
+            } else {
+                VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+            }
+            vibrator.vibrate(effect)
         } catch (_: Exception) {
         }
     }
@@ -881,6 +1020,10 @@ class MainActivity : Activity() {
                     .thenByDescending { it.value }
             )
             .map { it.key }
+
+        if (activeFolder != FOLDER_ALL && activeFolder !in folderNames) {
+            activeFolder = FOLDER_ALL
+        }
 
         if (folderNames.size <= 1) {
             folderScroll.visibility = View.GONE
@@ -922,15 +1065,20 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun buildSectionedRows(items: List<MediaItem>): List<RiverRow> {
+    private fun todayStartMs(): Long {
+        return Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
+
+    private fun buildSectionedRows(items: List<MediaItem>, todayStart: Long): List<RiverRow> {
         if (items.isEmpty()) return emptyList()
-        val todayCal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-        }
-        val todayStart = todayCal.timeInMillis
+        val todayCal = Calendar.getInstance().apply { timeInMillis = todayStart }
         val thisYear = todayCal.get(Calendar.YEAR)
-        val dayMs = 86_400_000L
+        val dayMs = 86_400_000.0
 
         val cal = Calendar.getInstance()
         val out = ArrayList<RiverRow>(items.size + 16)
@@ -957,7 +1105,7 @@ class MainActivity : Activity() {
                 flushGroup()
                 currentKey = key
                 groupIds = ArrayList()
-                val diffDays = ((todayStart - key) / dayMs).toInt()
+                val diffDays = ((todayStart - key).toDouble() / dayMs).roundToInt()
                 val label = when {
                     diffDays == 0 -> "Today"
                     diffDays == 1 -> "Yesterday"
@@ -976,54 +1124,75 @@ class MainActivity : Activity() {
     }
 
     private fun applyFilter() {
-        val baseFiltered = if (activeFolder == FOLDER_ALL) {
-            allItems
-        } else {
-            allItems.filter { it.folderPath.substringAfterLast('/', it.folderPath) == activeFolder }
-        }
-        val filtered = if (searchQuery.isEmpty()) {
-            baseFiltered
-        } else {
-            val q = searchQuery.lowercase(Locale.ROOT)
-            val isExtQuery = q.startsWith(".") && !q.contains(" ")
-            baseFiltered.filter { item ->
-                val name = item.filePath.substringAfterLast('/', "").lowercase(Locale.ROOT)
-                val folder = item.folderPath.lowercase(Locale.ROOT)
-                val mime = item.mimeType.lowercase(Locale.ROOT)
-                val dateLabel = monthFmt.format(Date(item.dateTakenMs)).lowercase(Locale.ROOT)
-                val kind = if (item.isVideo) "video" else "photo"
-                if (isExtQuery) {
-                    name.endsWith(q) || mime.endsWith(q.removePrefix("."))
-                } else {
-                    name.contains(q) || folder.contains(q) || mime.contains(q) ||
-                        dateLabel.contains(q) || kind.contains(q) ||
-                        fuzzyMatchScore(name, q) >= 0
-                }
-            }.sortedByDescending { it.dateTakenMs }
-        }
-        val sig = filtered.fold(filtered.size * 31) { acc, it ->
-            acc * 31 + it.id.hashCode() + (it.dateTakenMs / 60_000L).hashCode()
-        } + searchQuery.hashCode()
-        visibleMedia = filtered
-        MediaStoreRepo.items = filtered
-        trashButton.text = if (lastTrashCount > 0) "Trash · $lastTrashCount" else "Trash"
-        if (sig != lastFilterSignature) {
-            lastFilterSignature = sig
-            adapter.rows = buildSectionedRows(filtered)
-            adapter.notifyDataSetChanged()
-        }
-        if (filtered.isEmpty()) {
-            recycler.visibility = View.GONE
-            emptyView.visibility = View.VISIBLE
-            emptyTitle.text = if (allItems.isEmpty()) {
-                "No photos yet.\nTake a shot or sync with Syncthing."
+        val gen = filterGen.incrementAndGet()
+        val snapshotItems = allItems
+        val folderSnap = activeFolder
+        val querySnap = searchQuery
+        val todayStart = todayStartMs()
+
+        queryPool.execute {
+            val baseFiltered = if (folderSnap == FOLDER_ALL) {
+                snapshotItems
             } else {
-                "No photos in $activeFolder."
+                snapshotItems.filter { it.folderPath.substringAfterLast('/', it.folderPath) == folderSnap }
             }
-            emptyButton.visibility = View.GONE
-        } else {
-            emptyView.visibility = View.GONE
-            recycler.visibility = View.VISIBLE
+            val filtered = if (querySnap.isEmpty()) {
+                baseFiltered
+            } else {
+                val tokens = querySnap.lowercase(Locale.ROOT).split(Regex("\\s+")).filter { it.isNotEmpty() }
+                baseFiltered.filter { item ->
+                    val kind = if (item.isVideo) "video" else "photo"
+                    tokens.all { tok ->
+                        if (tok.startsWith(".")) {
+                            item.fileNameLower.endsWith(tok) || item.mimeLower.endsWith(tok.removePrefix("."))
+                        } else {
+                            item.fileNameLower.contains(tok) ||
+                                item.folderLower.contains(tok) ||
+                                item.mimeLower.contains(tok) ||
+                                item.monthLabelLower.contains(tok) ||
+                                kind.contains(tok) ||
+                                fuzzyMatchScore(item.fileNameLower, tok) >= 0
+                        }
+                    }
+                }.sortedByDescending { it.dateTakenMs }
+            }
+
+            val sig = filtered.fold(filtered.size * 31) { acc, it ->
+                acc * 31 + it.id.hashCode() + (it.dateTakenMs / 60_000L).hashCode()
+            } + querySnap.hashCode() * 17 + folderSnap.hashCode() * 13 + todayStart.hashCode()
+
+            val newRows = if (sig != lastFilterSignature) buildSectionedRows(filtered, todayStart) else null
+
+            mainHandler.post {
+                if (isFinishing || isDestroyed || gen != filterGen.get()) return@post
+                visibleMedia = filtered
+                MediaStoreRepo.items = filtered
+                trashButton.text = if (lastTrashCount > 0) "Trash · $lastTrashCount" else "Trash"
+                if (searchMode) {
+                    searchCountLabel.text = "${filtered.size}"
+                    searchCountLabel.visibility = View.VISIBLE
+                } else {
+                    searchCountLabel.visibility = View.GONE
+                }
+                if (newRows != null && sig != lastFilterSignature) {
+                    lastFilterSignature = sig
+                    adapter.rows = newRows
+                    adapter.notifyDataSetChanged()
+                }
+                if (filtered.isEmpty()) {
+                    recycler.visibility = View.GONE
+                    emptyView.visibility = View.VISIBLE
+                    emptyTitle.text = when {
+                        querySnap.isNotEmpty() -> "No matches for \"$querySnap\"."
+                        snapshotItems.isEmpty() -> "No photos yet.\nTake a shot or sync with Syncthing."
+                        else -> "No photos in $folderSnap."
+                    }
+                    emptyButton.visibility = View.GONE
+                } else {
+                    emptyView.visibility = View.GONE
+                    recycler.visibility = View.VISIBLE
+                }
+            }
         }
     }
 
@@ -1040,25 +1209,31 @@ class MainActivity : Activity() {
             setOnClickListener { onClick() }
         }
 
+    private fun updateDragSelectionAt(rv: RecyclerView, x: Float, y: Float) {
+        val child = rv.findChildViewUnder(x, y) ?: return
+        val pos = rv.getChildAdapterPosition(child)
+        if (pos != RecyclerView.NO_POSITION && pos != dragLastPos && dragStartPos != -1) {
+            dragLastPos = pos
+            val low = minOf(dragStartPos, pos)
+            val high = maxOf(dragStartPos, pos)
+            adapter.selectedIds.clear()
+            adapter.selectedIds.addAll(dragPreSelected)
+            for (i in low..high) {
+                val r = adapter.rows.getOrNull(i)
+                if (r is RiverRow.Media) adapter.selectedIds.add(r.item.id)
+            }
+            updateSelectionBar()
+            notifySelectionChanged()
+            rv.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+    }
+
     private fun handleDragSelect(rv: RecyclerView, e: MotionEvent) {
         when (e.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
-                val child = rv.findChildViewUnder(e.x, e.y)
-                val pos = if (child != null) rv.getChildAdapterPosition(child) else RecyclerView.NO_POSITION
-                if (pos != RecyclerView.NO_POSITION && pos != dragLastPos && dragStartPos != -1) {
-                    dragLastPos = pos
-                    val low = minOf(dragStartPos, pos)
-                    val high = maxOf(dragStartPos, pos)
-                    adapter.selectedIds.clear()
-                    adapter.selectedIds.addAll(dragPreSelected)
-                    for (i in low..high) {
-                        val r = adapter.rows.getOrNull(i)
-                        if (r is RiverRow.Media) adapter.selectedIds.add(r.item.id)
-                    }
-                    updateSelectionBar()
-                    adapter.notifyDataSetChanged()
-                    rv.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                }
+                lastDragX = e.x
+                lastDragY = e.y
+                updateDragSelectionAt(rv, e.x, e.y)
 
                 // Soft auto-scroll near top or bottom edge
                 val edgePx = 72f * resources.displayMetrics.density
@@ -1087,6 +1262,10 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun notifySelectionChanged() {
+        adapter.notifyItemRangeChanged(0, adapter.itemCount, RiverAdapter.PAYLOAD_SELECTION)
+    }
+
     private fun toggleMediaSelection(mediaIdx: Int) {
         val item = visibleMedia.getOrNull(mediaIdx) ?: return
         if (!adapter.selectedIds.add(item.id)) {
@@ -1096,7 +1275,7 @@ class MainActivity : Activity() {
             exitSelection()
         } else {
             updateSelectionBar()
-            adapter.notifyDataSetChanged()
+            notifySelectionChanged()
         }
     }
 
@@ -1108,7 +1287,7 @@ class MainActivity : Activity() {
             adapter.selectedIds.clear()
             visibleMedia.forEach { adapter.selectedIds.add(it.id) }
             updateSelectionBar()
-            adapter.notifyDataSetChanged()
+            notifySelectionChanged()
         }
     }
 
@@ -1119,7 +1298,7 @@ class MainActivity : Activity() {
         selBar.visibility = View.GONE
         header.visibility = View.VISIBLE
         if (folderRow.childCount > 1) folderScroll.visibility = View.VISIBLE
-        adapter.notifyDataSetChanged()
+        notifySelectionChanged()
     }
 
     private fun updateSelectionBar() {
@@ -1146,21 +1325,90 @@ class MainActivity : Activity() {
         startActivity(Intent.createChooser(intent, "Share ${chosen.size}"))
     }
 
+    private fun showUndoTrashPill(trashed: List<TrashedItem>) {
+        lastTrashedForUndo = trashed
+        updatePill.visibility = View.GONE
+        undoLabel.text = "Moved ${trashed.size} to trash"
+        undoPill.animate().cancel()
+        undoPill.visibility = View.VISIBLE
+        undoPill.alpha = 1f
+        mainHandler.removeCallbacks(hideUndoRunnable)
+        mainHandler.postDelayed(hideUndoRunnable, 4500L)
+    }
+
+    private fun undoLastTrash() {
+        val toRestore = lastTrashedForUndo
+        if (toRestore.isEmpty()) return
+        lastTrashedForUndo = emptyList()
+        mainHandler.removeCallbacks(hideUndoRunnable)
+        undoPill.visibility = View.GONE
+        queryPool.execute {
+            var restored = 0
+            toRestore.forEach { if (TrashStore.restore(this, it)) restored++ }
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                Toast.makeText(this, "Restored $restored", Toast.LENGTH_SHORT).show()
+                reloadMedia()
+            }
+        }
+    }
+
     private fun deleteSelected() {
         val chosen = selectedItems()
         if (chosen.isEmpty()) return
         recycler.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         exitSelection()
-        queryPool.execute {
-            var count = 0
-            chosen.forEach { item ->
-                if (TrashStore.moveToTrash(this, item)) count++
+
+        if (TrashStore.canDirectTrash()) {
+            queryPool.execute {
+                val trashed = ArrayList<TrashedItem>()
+                chosen.forEach { item ->
+                    TrashStore.moveToTrash(this, item)?.let { trashed.add(it) }
+                }
+                mainHandler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    reloadMedia()
+                    if (trashed.isNotEmpty()) {
+                        showUndoTrashPill(trashed)
+                    } else {
+                        Toast.makeText(this, "Could not move to trash", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
-            mainHandler.post {
-                if (isFinishing || isDestroyed) return@post
-                Toast.makeText(this, "Moved $count to trash", Toast.LENGTH_SHORT).show()
-                reloadMedia()
+        } else if (Build.VERSION.SDK_INT >= 30) {
+            val uris = chosen.map { it.uri }.filter { it.authority == MediaStore.AUTHORITY }
+            if (uris.isEmpty()) {
+                Toast.makeText(this, "Could not delete selected items", Toast.LENGTH_SHORT).show()
+                return
             }
+            try {
+                val pi = MediaStore.createDeleteRequest(contentResolver, uris)
+                startIntentSenderForResult(pi.intentSender, REQ_BULK_DELETE, null, 0, 0, 0)
+            } catch (_: Throwable) {
+                Toast.makeText(this, "Could not delete selected items", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            queryPool.execute {
+                var count = 0
+                chosen.forEach { item ->
+                    try {
+                        if (contentResolver.delete(item.uri, null, null) > 0) count++
+                    } catch (_: Throwable) {}
+                }
+                MediaStoreRepo.dirty = true
+                mainHandler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    Toast.makeText(this, "Deleted $count", Toast.LENGTH_SHORT).show()
+                    reloadMedia()
+                }
+            }
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_BULK_DELETE && resultCode == RESULT_OK) {
+            MediaStoreRepo.dirty = true
+            reloadMedia()
         }
     }
 
@@ -1256,7 +1504,9 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_PERM = 101
+        private const val REQ_BULK_DELETE = 102
         private const val FOLDER_ALL = "All"
+        private const val UPDATE_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
         private const val RELEASES_URL = "https://github.com/cutbypham/tiny-photos/releases/latest"
     }
 }

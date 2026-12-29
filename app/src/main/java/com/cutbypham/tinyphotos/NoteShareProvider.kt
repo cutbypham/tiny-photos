@@ -14,12 +14,27 @@ class NoteShareProvider : ContentProvider() {
 
     override fun onCreate(): Boolean = true
 
-    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
+    private fun resolveNoteFile(uri: Uri): File? {
         val ctx = context ?: return null
         val name = uri.lastPathSegment ?: return null
-        if (name.contains("..") || name.contains("/") || name.contains("\\")) return null
-        val file = File(File(ctx.cacheDir, "notes"), name)
-        if (!file.exists()) return null
+        if (name.isEmpty() || name.contains("..") || name.contains("/") || name.contains("\\")) {
+            return null
+        }
+        return try {
+            val notesDir = File(ctx.cacheDir, "notes")
+            val dirCanonical = notesDir.canonicalPath
+            val file = File(notesDir, name)
+            val fileCanonical = file.canonicalPath
+            if (!fileCanonical.startsWith(dirCanonical + File.separator)) return null
+            if (!file.exists() || !file.isFile) return null
+            file
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
+        val file = resolveNoteFile(uri) ?: return null
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
@@ -30,9 +45,7 @@ class NoteShareProvider : ContentProvider() {
         selectionArgs: Array<out String>?,
         sortOrder: String?
     ): Cursor? {
-        val ctx = context ?: return null
-        val name = uri.lastPathSegment ?: return null
-        val file = File(File(ctx.cacheDir, "notes"), name)
+        val file = resolveNoteFile(uri) ?: return null
         val cols = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
         val c = MatrixCursor(cols)
         val row = cols.map { col ->

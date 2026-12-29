@@ -59,7 +59,9 @@ class RiverAdapter(
     class HeaderHolder(
         val root: LinearLayout,
         val title: TextView,
-        val dayCheck: TextView
+        val dayCheckWrap: FrameLayout,
+        val dayCheck: TextView,
+        val dayCheckBg: GradientDrawable
     ) : RecyclerView.ViewHolder(root)
 
     override fun getItemCount(): Int = rows.size
@@ -77,7 +79,7 @@ class RiverAdapter(
             val root = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding((10 * dp).toInt(), (16 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
+                setPadding((10 * dp).toInt(), (10 * dp).toInt(), (2 * dp).toInt(), (2 * dp).toInt())
                 layoutParams = StaggeredGridLayoutManager.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -92,16 +94,22 @@ class RiverAdapter(
             }
             root.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
+            val dayCheckBg = GradientDrawable().apply { shape = GradientDrawable.OVAL }
             val size = (22 * dp).toInt()
             val dayCheck = TextView(ctx).apply {
                 gravity = Gravity.CENTER
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                layoutParams = LinearLayout.LayoutParams(size, size)
+                background = dayCheckBg
+                layoutParams = FrameLayout.LayoutParams(size, size, Gravity.CENTER)
             }
-            root.addView(dayCheck)
+            val dayCheckWrap = FrameLayout(ctx).apply {
+                addView(dayCheck)
+                layoutParams = LinearLayout.LayoutParams((44 * dp).toInt(), (40 * dp).toInt())
+            }
+            root.addView(dayCheckWrap)
 
-            return HeaderHolder(root, title, dayCheck).also { holder ->
-                dayCheck.setOnClickListener {
+            return HeaderHolder(root, title, dayCheckWrap, dayCheck, dayCheckBg).also { holder ->
+                dayCheckWrap.setOnClickListener {
                     val pos = holder.bindingAdapterPosition
                     val row = rows.getOrNull(pos) as? RiverRow.Header ?: return@setOnClickListener
                     onToggleDay(row.mediaIds)
@@ -192,6 +200,43 @@ class RiverAdapter(
         }
     }
 
+    override fun onBindViewHolder(
+        holder: RecyclerView.ViewHolder,
+        position: Int,
+        payloads: MutableList<Any>
+    ) {
+        if (payloads.isNotEmpty()) {
+            val row = rows[position]
+            if (holder is HeaderHolder && row is RiverRow.Header) {
+                bindHeaderSelection(holder, row)
+            } else if (holder is TileHolder && row is RiverRow.Media) {
+                val isSelected = selectionMode && selectedIds.contains(row.item.id)
+                holder.scrim.visibility = if (isSelected) View.VISIBLE else View.GONE
+                holder.check.visibility = if (isSelected) View.VISIBLE else View.GONE
+            }
+            return
+        }
+        super.onBindViewHolder(holder, position, payloads)
+    }
+
+    private fun bindHeaderSelection(holder: HeaderHolder, row: RiverRow.Header) {
+        val allDaySelected = row.mediaIds.isNotEmpty() && row.mediaIds.all { selectedIds.contains(it) }
+        val dp = holder.root.context.resources.displayMetrics.density
+        if (allDaySelected) {
+            holder.dayCheck.text = "✓"
+            holder.dayCheck.setTextColor(Color.BLACK)
+            holder.dayCheckBg.setColor(Color.parseColor("#38BDF8"))
+            holder.dayCheckBg.setStroke(0, Color.TRANSPARENT)
+        } else {
+            holder.dayCheck.text = ""
+            holder.dayCheckBg.setColor(Color.TRANSPARENT)
+            holder.dayCheckBg.setStroke(
+                (1.5f * dp).toInt().coerceAtLeast(2),
+                Color.parseColor("#52525B")
+            )
+        }
+    }
+
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         val row = rows[position]
         if (holder is HeaderHolder && row is RiverRow.Header) {
@@ -201,23 +246,7 @@ class RiverAdapter(
                 holder.root.layoutParams = lp
             }
             holder.title.text = row.label
-            val allDaySelected = row.mediaIds.isNotEmpty() && row.mediaIds.all { selectedIds.contains(it) }
-            val dp = holder.root.context.resources.displayMetrics.density
-            if (allDaySelected) {
-                holder.dayCheck.text = "✓"
-                holder.dayCheck.setTextColor(Color.BLACK)
-                holder.dayCheck.background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(Color.parseColor("#38BDF8"))
-                }
-            } else {
-                holder.dayCheck.text = ""
-                holder.dayCheck.background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(Color.TRANSPARENT)
-                    setStroke((1.5f * dp).toInt().coerceAtLeast(2), Color.parseColor("#52525B"))
-                }
-            }
+            bindHeaderSelection(holder, row)
             return
         }
 
@@ -267,5 +296,6 @@ class RiverAdapter(
     companion object {
         private const val TYPE_HEADER = 0
         private const val TYPE_MEDIA = 1
+        const val PAYLOAD_SELECTION = "sel"
     }
 }

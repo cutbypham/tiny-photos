@@ -1,19 +1,27 @@
 package com.cutbypham.tinyphotos
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
+import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
-import java.io.File
 import android.util.TypedValue
 import android.view.GestureDetector
 import android.view.Gravity
@@ -26,6 +34,8 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.SeekBar
@@ -36,9 +46,11 @@ import android.window.OnBackInvokedDispatcher
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.math.abs
 
 class ViewerActivity : Activity() {
@@ -61,13 +73,30 @@ class ViewerActivity : Activity() {
     private lateinit var durTimeText: TextView
     private lateinit var videoSeekBar: SeekBar
     private lateinit var muteBtn: TextView
+    private lateinit var speedPill: TextView
+    private lateinit var undoPill: LinearLayout
+    private lateinit var undoLabel: TextView
+
+    private val ioPool = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var activePlayer: MediaPlayer? = null
+    private var activeSurface: Surface? = null
     private var activeHolder: PagerAdapter.PageHolder? = null
+    private var activeVideoItem: MediaItem? = null
+    private var activeVideoW = 0
+    private var activeVideoH = 0
+    private var isFastForwarding = false
     private var isUserSeeking = false
+    private var lastSeekDispatchMs = 0L
     private var isMuted = false
     private var sheetVisible = false
     private var backCallback: OnBackInvokedCallback? = null
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private var audioManager: AudioManager? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var lastTrashedItem: TrashedItem? = null
+    private var lastTrashedMedia: MediaItem? = null
+    private var lastTrashedIndex: Int = -1
+
     private val progressRunnable = object : Runnable {
         override fun run() {
             val mp = activePlayer
@@ -84,6 +113,26 @@ class ViewerActivity : Activity() {
         }
     }
 
+    private val autoHideControlsRunnable = Runnable {
+        val mp = activePlayer
+        val playing = try { mp?.isPlaying == true } catch (_: Throwable) { false }
+        if (playing && chromeVisible && !sheetVisible && !isUserSeeking) {
+            chromeVisible = false
+            topBar.visibility = View.GONE
+            videoControlsWrap.visibility = View.GONE
+            setSystemBarsVisible(false)
+        }
+    }
+
+    private val hideUndoRunnable = Runnable {
+        undoPill.animate().alpha(0f).setDuration(220).withEndAction {
+            undoPill.visibility = View.GONE
+            lastTrashedItem = null
+            lastTrashedMedia = null
+            lastTrashedIndex = -1
+        }.start()
+    }
+
     private var items: MutableList<MediaItem> = mutableListOf()
     private var currentIndex = 0
     private var chromeVisible = true
@@ -96,6 +145,8 @@ class ViewerActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false)
         }
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        loader = ThumbLoader.get(this)
 
         val externalUri = if (
             intent.action == Intent.ACTION_VIEW ||
@@ -104,32 +155,54 @@ class ViewerActivity : Activity() {
         ) intent.data else null
 
         if (externalUri != null) {
-            val all = try { MediaStoreRepo.queryAll(contentResolver) } catch (_: Throwable) { emptyList() }
-            val matchIdx = all.indexOfFirst {
-                it.uri == externalUri ||
-                    (it.id.toString() == externalUri.lastPathSegment)
-            }
-            if (matchIdx >= 0) {
-                items = all.toMutableList()
-                currentIndex = matchIdx
-            } else {
+            val initial = MediaStoreRepo.querySingle(contentResolver, externalUri) ?: run {
                 val mime = intent.type ?: contentResolver.getType(externalUri) ?: "image/*"
                 val isVideo = mime.startsWith("video/")
-                items = mutableListOf(
-                    MediaItem(
-                        id = System.currentTimeMillis(),
-                        uri = externalUri,
-                        mimeType = mime,
-                        isVideo = isVideo,
-                        dateTakenMs = System.currentTimeMillis(),
-                        width = 0,
-                        height = 0,
-                        durationMs = 0L,
-                        folderPath = "",
-                        filePath = ""
-                    )
+                MediaItem(
+                    id = System.currentTimeMillis(),
+                    uri = externalUri,
+                    mimeType = mime,
+                    isVideo = isVideo,
+                    dateTakenMs = System.currentTimeMillis(),
+                    width = 0,
+                    height = 0,
+                    durationMs = 0L,
+                    folderPath = "",
+                    filePath = ""
                 )
-                currentIndex = 0
+            }
+            items = mutableListOf(initial)
+            currentIndex = 0
+
+            ioPool.execute {
+                val all = try { MediaStoreRepo.queryAll(contentResolver) } catch (_: Throwable) { emptyList() }
+                val matchIdx = all.indexOfFirst {
+                    it.uri == externalUri ||
+                        (externalUri.authority == MediaStore.AUTHORITY &&
+                            it.id.toString() == externalUri.lastPathSegment) ||
+                        (initial.filePath.isNotEmpty() && it.filePath == initial.filePath)
+                }
+                if (matchIdx >= 0 && all.size > 1) {
+                    mainHandler.post {
+                        if (isFinishing || isDestroyed) return@post
+                        val before = all.subList(0, matchIdx)
+                        val after = all.subList(matchIdx + 1, all.size)
+                        val oldPos = currentIndex
+                        items[oldPos] = all[matchIdx]
+                        if (after.isNotEmpty()) {
+                            items.addAll(oldPos + 1, after)
+                            pagerAdapter.notifyItemRangeInserted(oldPos + 1, after.size)
+                        }
+                        if (before.isNotEmpty()) {
+                            items.addAll(0, before)
+                            currentIndex = matchIdx
+                            pagerAdapter.notifyItemRangeInserted(0, before.size)
+                        }
+                        updateHeader()
+                        if (sheetVisible) updateDetailSheet()
+                        preloadNeighbors(currentIndex)
+                    }
+                }
             }
         } else {
             items = MediaStoreRepo.items.toMutableList()
@@ -139,7 +212,6 @@ class ViewerActivity : Activity() {
             }
             currentIndex = intent.getIntExtra("index", 0).coerceIn(0, items.lastIndex)
         }
-        loader = ThumbLoader(contentResolver)
 
         val dp = resources.displayMetrics.density
         val root = FrameLayout(this).apply {
@@ -163,10 +235,15 @@ class ViewerActivity : Activity() {
                 if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                     val pos = layoutManager.findFirstCompletelyVisibleItemPosition()
                     if (pos != RecyclerView.NO_POSITION) {
-                        if (pos != currentIndex) stopActiveVideo()
+                        if (pos != currentIndex) {
+                            stopActiveVideo()
+                            pauseGifAt(currentIndex)
+                        }
                         currentIndex = pos
+                        resumeGifAt(currentIndex)
                         updateHeader()
                         if (sheetVisible) updateDetailSheet()
+                        preloadNeighbors(currentIndex)
                     }
                 }
             }
@@ -211,7 +288,7 @@ class ViewerActivity : Activity() {
             text = "↑"
             setTextColor(Color.parseColor("#8A8A8A"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setPadding((10 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt())
+            setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
             setOnClickListener { showSheet() }
         })
 
@@ -220,6 +297,25 @@ class ViewerActivity : Activity() {
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.TOP
         ))
+
+        // 2x fast-forward pill
+        speedPill = TextView(this).apply {
+            text = "2×"
+            setTextColor(Color.BLACK)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding((12 * dp).toInt(), (4 * dp).toInt(), (12 * dp).toInt(), (4 * dp).toInt())
+            background = GradientDrawable().apply {
+                setColor(Color.argb(230, 229, 229, 229))
+                cornerRadius = 999f
+            }
+            visibility = View.GONE
+        }
+        root.addView(speedPill, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        ).apply { topMargin = (64 * dp).toInt() })
 
         // Floating OLED video playback controls bar
         videoControlsBar = LinearLayout(this).apply {
@@ -244,10 +340,16 @@ class ViewerActivity : Activity() {
                         if (mp.isPlaying) {
                             mp.pause()
                             text = "▶"
+                            setKeepScreenOn(false)
+                            abandonAudioFocus()
+                            cancelAutoHide()
                         } else {
                             activeHolder?.playBadge?.visibility = View.GONE
+                            requestAudioFocus()
                             mp.start()
                             text = "⏸"
+                            setKeepScreenOn(true)
+                            scheduleAutoHide()
                         }
                     } catch (_: Throwable) {}
                 }
@@ -269,15 +371,26 @@ class ViewerActivity : Activity() {
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onStartTrackingTouch(sb: SeekBar) {
                         isUserSeeking = true
+                        cancelAutoHide()
                     }
                     override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
                         if (fromUser) {
                             posTimeText.text = formatDurationMs(progress.toLong())
-                            try { activePlayer?.seekTo(progress) } catch (_: Throwable) {}
+                            val now = System.currentTimeMillis()
+                            if (now - lastSeekDispatchMs >= 100L) {
+                                lastSeekDispatchMs = now
+                                try { activePlayer?.seekTo(progress) } catch (_: Throwable) {}
+                            }
                         }
                     }
                     override fun onStopTrackingTouch(sb: SeekBar) {
                         isUserSeeking = false
+                        try {
+                            activePlayer?.seekTo(sb.progress.toLong(), MediaPlayer.SEEK_CLOSEST)
+                        } catch (_: Throwable) {
+                            try { activePlayer?.seekTo(sb.progress) } catch (_: Throwable) {}
+                        }
+                        scheduleAutoHide()
                     }
                 })
             }
@@ -303,6 +416,7 @@ class ViewerActivity : Activity() {
                     val v = if (isMuted) 0f else 1f
                     try { activePlayer?.setVolume(v, v) } catch (_: Throwable) {}
                     text = if (isMuted) "🔇" else "🔊"
+                    scheduleAutoHide()
                 }
             }
             addView(muteBtn)
@@ -320,6 +434,39 @@ class ViewerActivity : Activity() {
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM
         ))
+
+        // Undo trash pill
+        undoPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            alpha = 0f
+            setPadding((14 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
+            background = GradientDrawable().apply {
+                setColor(Color.argb(242, 24, 24, 27))
+                setStroke((1 * dp).toInt().coerceAtLeast(1), Color.parseColor("#3F3F46"))
+                cornerRadius = 999f
+            }
+            undoLabel = TextView(this@ViewerActivity).apply {
+                text = "Moved to trash"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            }
+            addView(undoLabel)
+            addView(TextView(this@ViewerActivity).apply {
+                text = "Undo"
+                setTextColor(Color.parseColor("#38BDF8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                setPadding((12 * dp).toInt(), (2 * dp).toInt(), (6 * dp).toInt(), (2 * dp).toInt())
+                setOnClickListener { undoLastTrash() }
+            })
+        }
+        root.addView(undoPill, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply { bottomMargin = (24 * dp).toInt() })
 
         // Swipe-up file details & quick actions sheet
         detailSheet = LinearLayout(this).apply {
@@ -359,6 +506,15 @@ class ViewerActivity : Activity() {
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { marginStart = (8 * dp).toInt() }
             })
+            actionsRow.addView(makeActionChip("Open with", dp) {
+                hideSheet()
+                openWithExternal()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = (8 * dp).toInt() }
+            })
             actionsRow.addView(makeActionChip("Delete", dp) {
                 hideSheet()
                 deleteCurrent()
@@ -369,8 +525,6 @@ class ViewerActivity : Activity() {
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { marginStart = (8 * dp).toInt() }
             })
-            actionsRow.addView(View(this@ViewerActivity), LinearLayout.LayoutParams(0, 1, 1f))
-            actionsRow.addView(makeActionChip("Close", dp) { hideSheet() })
             addView(actionsRow)
 
             detailText = TextView(this@ViewerActivity).apply {
@@ -378,8 +532,35 @@ class ViewerActivity : Activity() {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 setLineSpacing(4 * dp, 1f)
                 setPadding(0, (14 * dp).toInt(), 0, 0)
+                setOnClickListener { copyCurrentPath() }
             }
             addView(detailText)
+        }
+        // Allow swiping down directly on the details sheet to close it
+        var sheetDownY = 0f
+        detailSheet.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    sheetDownY = ev.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = (ev.rawY - sheetDownY).coerceAtLeast(0f)
+                    v.translationY = dy
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val dy = (ev.rawY - sheetDownY).coerceAtLeast(0f)
+                    if (dy >= 36f * dp) {
+                        v.translationY = 0f
+                        hideSheet()
+                    } else {
+                        v.animate().translationY(0f).setDuration(140L).start()
+                    }
+                    true
+                }
+                else -> false
+            }
         }
         root.addView(detailSheet, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
@@ -399,31 +580,171 @@ class ViewerActivity : Activity() {
                 @Suppress("DEPRECATION") insets.systemWindowInsetBottom
             }
             topBar.setPadding((10 * dp).toInt(), top + (8 * dp).toInt(), (10 * dp).toInt(), (14 * dp).toInt())
+            (speedPill.layoutParams as FrameLayout.LayoutParams).apply {
+                topMargin = top + (56 * dp).toInt()
+                speedPill.layoutParams = this
+            }
             videoControlsWrap.setPadding((14 * dp).toInt(), 0, (14 * dp).toInt(), bottom + (16 * dp).toInt())
             detailSheet.setPadding((18 * dp).toInt(), (16 * dp).toInt(), (18 * dp).toInt(), bottom + (18 * dp).toInt())
+            (undoPill.layoutParams as FrameLayout.LayoutParams).apply {
+                bottomMargin = bottom + (18 * dp).toInt()
+                undoPill.layoutParams = this
+            }
             insets
         }
 
         setContentView(root)
         recycler.scrollToPosition(currentIndex)
         updateHeader()
+        preloadNeighbors(currentIndex)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val holder = activeHolder
+        if (holder != null && activeVideoW > 0 && activeVideoH > 0) {
+            holder.container.post {
+                layoutTextureForVideo(holder, activeVideoW, activeVideoH)
+                holder.resetVideoTransform()
+            }
+        }
+        rootView.requestApplyInsets()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        loader.trimMemory(level)
     }
 
     override fun onPause() {
+        cancelAutoHide()
+        resetPlaybackSpeed()
         try {
             if (activePlayer?.isPlaying == true) {
                 activePlayer?.pause()
                 playPauseBtn.text = "▶"
             }
         } catch (_: Throwable) {}
+        setKeepScreenOn(false)
+        abandonAudioFocus()
         super.onPause()
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(progressRunnable)
+        mainHandler.removeCallbacks(autoHideControlsRunnable)
+        mainHandler.removeCallbacks(hideUndoRunnable)
         unregisterBackCallback()
         stopActiveVideo()
-        loader.shutdown()
+        pauseGifAt(currentIndex)
+        ioPool.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun maxDecodeDim(): Int = maxOf(
+        resources.displayMetrics.widthPixels,
+        resources.displayMetrics.heightPixels
+    ).coerceAtMost(2048)
+
+    private fun preloadNeighbors(index: Int) {
+        val maxDim = maxDecodeDim()
+        items.getOrNull(index - 1)?.let { loader.preloadFull(it, maxDim) }
+        items.getOrNull(index + 1)?.let { loader.preloadFull(it, maxDim) }
+    }
+
+    private fun pauseGifAt(pos: Int) {
+        val h = recycler.findViewHolderForAdapterPosition(pos) as? PagerAdapter.PageHolder ?: return
+        h.image.stopAnimationIfAny()
+    }
+
+    private fun resumeGifAt(pos: Int) {
+        val h = recycler.findViewHolderForAdapterPosition(pos) as? PagerAdapter.PageHolder ?: return
+        val d = h.image.drawable
+        if (d is AnimatedImageDrawable && !d.isRunning) {
+            try { d.start() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun setKeepScreenOn(on: Boolean) {
+        if (on) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    private fun requestAudioFocus() {
+        val am = audioManager ?: return
+        try {
+            val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build()
+                )
+                .build()
+                .also { audioFocusRequest = it }
+            am.requestAudioFocus(req)
+        } catch (_: Throwable) {}
+    }
+
+    private fun abandonAudioFocus() {
+        val am = audioManager ?: return
+        val req = audioFocusRequest ?: return
+        try { am.abandonAudioFocusRequest(req) } catch (_: Throwable) {}
+    }
+
+    private fun setSystemBarsVisible(visible: Boolean) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val ctrl = window.insetsController ?: return
+            ctrl.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (visible) {
+                ctrl.show(WindowInsets.Type.systemBars())
+            } else {
+                ctrl.hide(WindowInsets.Type.systemBars())
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = if (visible) {
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            } else {
+                View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            }
+        }
+    }
+
+    private fun scheduleAutoHide() {
+        mainHandler.removeCallbacks(autoHideControlsRunnable)
+        val playing = try { activePlayer?.isPlaying == true } catch (_: Throwable) { false }
+        if (playing && chromeVisible && !sheetVisible) {
+            mainHandler.postDelayed(autoHideControlsRunnable, 3000L)
+        }
+    }
+
+    private fun cancelAutoHide() {
+        mainHandler.removeCallbacks(autoHideControlsRunnable)
+    }
+
+    private fun setFastForward(active: Boolean) {
+        val mp = activePlayer ?: return
+        if (isFastForwarding == active) return
+        try {
+            val params: PlaybackParams = mp.playbackParams ?: PlaybackParams()
+            params.speed = if (active) 2.0f else 1.0f
+            mp.playbackParams = params
+            isFastForwarding = active
+            speedPill.visibility = if (active) View.VISIBLE else View.GONE
+        } catch (_: Throwable) {
+            isFastForwarding = false
+            speedPill.visibility = View.GONE
+        }
+    }
+
+    private fun resetPlaybackSpeed() {
+        if (isFastForwarding) setFastForward(false)
     }
 
     private fun registerBackCallback() {
@@ -448,22 +769,45 @@ class ViewerActivity : Activity() {
 
     private fun stopActiveVideo() {
         mainHandler.removeCallbacks(progressRunnable)
-        try {
-            activePlayer?.stop()
-        } catch (_: Throwable) {}
-        try {
-            activePlayer?.release()
-        } catch (_: Throwable) {}
+        cancelAutoHide()
+        resetPlaybackSpeed()
+        setKeepScreenOn(false)
+        abandonAudioFocus()
+        try { activePlayer?.stop() } catch (_: Throwable) {}
+        try { activePlayer?.release() } catch (_: Throwable) {}
         activePlayer = null
+        try { activeSurface?.release() } catch (_: Throwable) {}
+        activeSurface = null
+        activeVideoW = 0
+        activeVideoH = 0
+        val prevItem = activeVideoItem
+        activeVideoItem = null
         activeHolder?.let { h ->
             h.image.visibility = View.VISIBLE
             h.resetVideoTransform()
             h.textureView.visibility = View.GONE
             h.videoTouchLayer.visibility = View.GONE
+            if (prevItem != null && prevItem.isVideo) {
+                h.playBadge.visibility = View.VISIBLE
+                h.playBadge.setOnClickListener { playInlineVideo(h, prevItem) }
+            }
         }
         activeHolder = null
         videoControlsWrap.visibility = View.GONE
         videoControlsWrap.alpha = 1f
+    }
+
+    private fun layoutTextureForVideo(holder: PagerAdapter.PageHolder, vw: Int, vh: Int) {
+        if (vw > 0 && vh > 0 && holder.container.width > 0 && holder.container.height > 0) {
+            val cw = holder.container.width.toFloat()
+            val ch = holder.container.height.toFloat()
+            val scale = minOf(cw / vw, ch / vh)
+            val lp = holder.textureView.layoutParams as FrameLayout.LayoutParams
+            lp.width = (vw * scale).toInt()
+            lp.height = (vh * scale).toInt()
+            lp.gravity = Gravity.CENTER
+            holder.textureView.layoutParams = lp
+        }
     }
 
     private fun formatDurationMs(ms: Long): String {
@@ -499,12 +843,16 @@ class ViewerActivity : Activity() {
         chromeVisible = !chromeVisible
         topBar.visibility = if (chromeVisible) View.VISIBLE else View.GONE
         videoControlsWrap.visibility = if (chromeVisible && activePlayer != null) View.VISIBLE else View.GONE
+        setSystemBarsVisible(chromeVisible)
+        if (chromeVisible) scheduleAutoHide() else cancelAutoHide()
     }
 
     private fun showSheet() {
         sheetVisible = true
         registerBackCallback()
+        cancelAutoHide()
         videoControlsWrap.visibility = View.GONE
+        detailSheet.translationY = 0f
         updateDetailSheet()
         detailSheet.visibility = View.VISIBLE
     }
@@ -525,8 +873,17 @@ class ViewerActivity : Activity() {
             append("Date: $dateStr\n")
             append("Size: $sizeStr · $res\n")
             append("Type: ${item.mimeType}")
+            if (item.filePath.isNotEmpty()) append("\n(Tap to copy path)")
         }
         drawActionBtn.visibility = if (item.isVideo) View.GONE else View.VISIBLE
+    }
+
+    private fun copyCurrentPath() {
+        val path = items.getOrNull(currentIndex)?.filePath.orEmpty()
+        if (path.isEmpty()) return
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        cm.setPrimaryClip(ClipData.newPlainText("path", path))
+        Toast.makeText(this, "Copied path", Toast.LENGTH_SHORT).show()
     }
 
     private fun hideSheet() {
@@ -535,6 +892,7 @@ class ViewerActivity : Activity() {
         detailSheet.visibility = View.GONE
         if (chromeVisible && activePlayer != null) {
             videoControlsWrap.visibility = View.VISIBLE
+            scheduleAutoHide()
         }
     }
 
@@ -560,6 +918,19 @@ class ViewerActivity : Activity() {
         startActivity(intent)
     }
 
+    private fun openWithExternal() {
+        val item = items.getOrNull(currentIndex) ?: return
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(item.uri, item.mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            startActivity(Intent.createChooser(intent, "Open with"))
+        } catch (_: Throwable) {
+            Toast.makeText(this, "No app found", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (sheetVisible) {
@@ -574,7 +945,8 @@ class ViewerActivity : Activity() {
         val item = items.getOrNull(currentIndex) ?: return
         val dateStr = dateFmt.format(Date(item.dateTakenMs))
         val res = if (item.width > 0 && item.height > 0) " · ${item.width}×${item.height}" else ""
-        infoText.text = "$dateStr$res"
+        val prefix = if (items.size > 1) "${currentIndex + 1}/${items.size} · " else ""
+        infoText.text = "$prefix$dateStr$res"
         if (item.folderPath.isNotEmpty()) {
             pathText.text = item.folderPath
             pathText.visibility = View.VISIBLE
@@ -600,68 +972,85 @@ class ViewerActivity : Activity() {
         holder.textureView.visibility = View.VISIBLE
         holder.videoTouchLayer.visibility = View.VISIBLE
         activeHolder = holder
+        activeVideoItem = item
         isMuted = false
         muteBtn.text = "🔊"
 
         fun startWithSurface(st: SurfaceTexture) {
             val mp = MediaPlayer()
+            val surface = Surface(st)
             try {
-                mp.setSurface(Surface(st))
+                mp.setSurface(surface)
                 mp.setDataSource(this, item.uri)
-                mp.setOnVideoSizeChangedListener { _, vw, vh ->
-                    if (vw > 0 && vh > 0 && holder.container.width > 0 && holder.container.height > 0) {
-                        val cw = holder.container.width.toFloat()
-                        val ch = holder.container.height.toFloat()
-                        val scale = minOf(cw / vw, ch / vh)
-                        val lp = holder.textureView.layoutParams as FrameLayout.LayoutParams
-                        lp.width = (vw * scale).toInt()
-                        lp.height = (vh * scale).toInt()
-                        lp.gravity = Gravity.CENTER
-                        holder.textureView.layoutParams = lp
-                    }
+                mp.setOnVideoSizeChangedListener { player, vw, vh ->
+                    if (activePlayer !== player) return@setOnVideoSizeChangedListener
+                    activeVideoW = vw
+                    activeVideoH = vh
+                    layoutTextureForVideo(holder, vw, vh)
                 }
                 mp.setOnPreparedListener { player ->
-                    holder.image.visibility = View.INVISIBLE
-                    val dur = player.duration.coerceAtLeast(0)
-                    videoSeekBar.max = dur.coerceAtLeast(1)
-                    videoSeekBar.progress = 0
-                    posTimeText.text = formatDurationMs(0L)
-                    durTimeText.text = formatDurationMs(dur.toLong())
-                    playPauseBtn.text = "⏸"
-                    videoControlsWrap.alpha = 1f
-                    if (chromeVisible && !sheetVisible) {
-                        videoControlsWrap.visibility = View.VISIBLE
+                    if (activePlayer !== player || isFinishing || isDestroyed) {
+                        try { player.release() } catch (_: Throwable) {}
+                        return@setOnPreparedListener
                     }
-                    player.start()
-                    mainHandler.removeCallbacks(progressRunnable)
-                    mainHandler.post(progressRunnable)
+                    try {
+                        holder.image.visibility = View.INVISIBLE
+                        val dur = player.duration.coerceAtLeast(0)
+                        videoSeekBar.max = dur.coerceAtLeast(1)
+                        videoSeekBar.progress = 0
+                        posTimeText.text = formatDurationMs(0L)
+                        durTimeText.text = formatDurationMs(dur.toLong())
+                        playPauseBtn.text = "⏸"
+                        videoControlsWrap.alpha = 1f
+                        if (chromeVisible && !sheetVisible) {
+                            videoControlsWrap.visibility = View.VISIBLE
+                        }
+                        requestAudioFocus()
+                        setKeepScreenOn(true)
+                        player.start()
+                        mainHandler.removeCallbacks(progressRunnable)
+                        mainHandler.post(progressRunnable)
+                        scheduleAutoHide()
+                    } catch (_: Throwable) {
+                        stopActiveVideo()
+                    }
                 }
-                mp.setOnCompletionListener {
+                mp.setOnCompletionListener { player ->
+                    if (activePlayer !== player) return@setOnCompletionListener
+                    cancelAutoHide()
+                    resetPlaybackSpeed()
+                    setKeepScreenOn(false)
+                    abandonAudioFocus()
                     playPauseBtn.text = "▶"
                     videoSeekBar.progress = videoSeekBar.max
                     posTimeText.text = durTimeText.text
                     holder.playBadge.visibility = View.VISIBLE
                     holder.playBadge.setOnClickListener {
                         try {
-                            mp.seekTo(0)
-                            mp.start()
+                            player.seekTo(0)
+                            requestAudioFocus()
+                            setKeepScreenOn(true)
+                            player.start()
                             playPauseBtn.text = "⏸"
                             holder.playBadge.visibility = View.GONE
+                            scheduleAutoHide()
                         } catch (_: Throwable) {}
                     }
                 }
-                mp.setOnErrorListener { _, _, _ ->
-                    stopActiveVideo()
-                    holder.playBadge.visibility = View.VISIBLE
-                    Toast.makeText(this, "Cannot play this video format", Toast.LENGTH_SHORT).show()
+                mp.setOnErrorListener { player, _, _ ->
+                    if (activePlayer === player) {
+                        stopActiveVideo()
+                        Toast.makeText(this, "Cannot play this video format", Toast.LENGTH_SHORT).show()
+                    }
                     true
                 }
                 mp.prepareAsync()
                 activePlayer = mp
+                activeSurface = surface
             } catch (_: Throwable) {
                 try { mp.release() } catch (_: Throwable) {}
+                try { surface.release() } catch (_: Throwable) {}
                 stopActiveVideo()
-                holder.playBadge.visibility = View.VISIBLE
                 Toast.makeText(this, "Cannot play this video format", Toast.LENGTH_SHORT).show()
             }
         }
@@ -682,40 +1071,99 @@ class ViewerActivity : Activity() {
         }
     }
 
+    private fun showUndoTrashPill(trashed: TrashedItem, originalItem: MediaItem, originalIdx: Int) {
+        lastTrashedItem = trashed
+        lastTrashedMedia = originalItem
+        lastTrashedIndex = originalIdx
+        undoLabel.text = "Moved to trash"
+        undoPill.animate().cancel()
+        undoPill.visibility = View.VISIBLE
+        undoPill.alpha = 1f
+        mainHandler.removeCallbacks(hideUndoRunnable)
+        mainHandler.postDelayed(hideUndoRunnable, 4000L)
+    }
+
+    private fun undoLastTrash() {
+        val trashed = lastTrashedItem ?: return
+        val media = lastTrashedMedia ?: return
+        val idx = lastTrashedIndex.coerceIn(0, items.size)
+        lastTrashedItem = null
+        lastTrashedMedia = null
+        lastTrashedIndex = -1
+        mainHandler.removeCallbacks(hideUndoRunnable)
+        undoPill.visibility = View.GONE
+        ioPool.execute {
+            val ok = TrashStore.restore(this, trashed)
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                if (ok) {
+                    items.add(idx, media)
+                    MediaStoreRepo.items = items.toList()
+                    pagerAdapter.notifyItemInserted(idx)
+                    currentIndex = idx
+                    recycler.scrollToPosition(idx)
+                    updateHeader()
+                    Toast.makeText(this, "Restored", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "Could not restore", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     private fun deleteCurrent() {
-        val item = items.getOrNull(currentIndex) ?: return
+        val delIdx = currentIndex
+        val item = items.getOrNull(delIdx) ?: return
 
         // Move straight to 7-day auto-cleaning .tiny_trash folder when All Files Access is granted
-        if (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) {
+        if (TrashStore.canDirectTrash() && item.filePath.isNotEmpty()) {
             stopActiveVideo()
-            moveToTinyTrash(item)
-            onItemDeleted(currentIndex)
+            ioPool.execute {
+                val trashed = TrashStore.moveToTrash(this, item)
+                mainHandler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    if (trashed == null) {
+                        Toast.makeText(this, "Could not move to trash", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val hasMore = items.size > 1
+                        onItemDeleted(delIdx)
+                        if (hasMore) {
+                            showUndoTrashPill(trashed, item, delIdx)
+                        }
+                    }
+                }
+            }
             return
         }
 
-        pendingDeleteIndex = currentIndex
+        if (item.uri.authority != MediaStore.AUTHORITY) {
+            Toast.makeText(this, "Could not delete", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        pendingDeleteIndex = delIdx
         if (Build.VERSION.SDK_INT >= 30) {
             val pi = MediaStore.createDeleteRequest(contentResolver, listOf(item.uri))
             startIntentSenderForResult(pi.intentSender, REQ_DELETE, null, 0, 0, 0)
         } else {
             try {
-                contentResolver.delete(item.uri, null, null)
-                stopActiveVideo()
-                onItemDeleted(pendingDeleteIndex)
+                if (contentResolver.delete(item.uri, null, null) > 0) {
+                    MediaStoreRepo.dirty = true
+                    stopActiveVideo()
+                    onItemDeleted(pendingDeleteIndex)
+                } else {
+                    Toast.makeText(this, "Could not delete", Toast.LENGTH_SHORT).show()
+                }
             } catch (_: Throwable) {
                 Toast.makeText(this, "Could not delete", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
-    private fun moveToTinyTrash(item: MediaItem) {
-        if (!TrashStore.moveToTrash(this, item)) {
-            Toast.makeText(this, "Could not move to trash", Toast.LENGTH_SHORT).show()
-        }
-    }
-
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == REQ_DELETE && resultCode == RESULT_OK) {
+            MediaStoreRepo.dirty = true
+            stopActiveVideo()
             onItemDeleted(pendingDeleteIndex)
         }
     }
@@ -827,6 +1275,7 @@ class ViewerActivity : Activity() {
             val touchSlop = ViewConfiguration.get(parent.context).scaledTouchSlop
             val dismissPx = 52f * dp
             val swipeUpPx = 44f * dp
+            val hitRect = Rect()
             var downX = 0f
             var downY = 0f
             var lastX = 0f
@@ -871,31 +1320,51 @@ class ViewerActivity : Activity() {
                 object : GestureDetector.SimpleOnGestureListener() {
                     override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                         val mp = activePlayer
-                        val insideVideo = e.x >= textureView.left && e.x <= textureView.right &&
-                            e.y >= textureView.top && e.y <= textureView.bottom
+                        textureView.getHitRect(hitRect)
+                        val insideVideo = hitRect.contains(e.x.toInt(), e.y.toInt())
                         if (mp != null && activeHolder === holder && insideVideo) {
                             try {
                                 if (mp.isPlaying) {
                                     mp.pause()
                                     playPauseBtn.text = "▶"
+                                    setKeepScreenOn(false)
+                                    abandonAudioFocus()
+                                    cancelAutoHide()
                                     holder.playBadge.visibility = View.VISIBLE
                                     holder.playBadge.setOnClickListener {
                                         try {
+                                            requestAudioFocus()
+                                            setKeepScreenOn(true)
                                             mp.start()
                                             playPauseBtn.text = "⏸"
                                             holder.playBadge.visibility = View.GONE
+                                            scheduleAutoHide()
                                         } catch (_: Throwable) {}
                                     }
                                 } else {
+                                    requestAudioFocus()
+                                    setKeepScreenOn(true)
                                     mp.start()
                                     playPauseBtn.text = "⏸"
                                     holder.playBadge.visibility = View.GONE
+                                    scheduleAutoHide()
                                 }
                                 return true
                             } catch (_: Throwable) {}
                         }
                         toggleChrome()
                         return true
+                    }
+
+                    override fun onLongPress(e: MotionEvent) {
+                        val mp = activePlayer
+                        if (mp != null && activeHolder === holder && !swipingDown && !swipingUp && !scaleDetector.isInProgress) {
+                            val playing = try { mp.isPlaying } catch (_: Throwable) { false }
+                            if (playing) {
+                                videoTouchLayer.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                setFastForward(true)
+                            }
+                        }
                     }
 
                     override fun onDoubleTap(e: MotionEvent): Boolean {
@@ -938,8 +1407,21 @@ class ViewerActivity : Activity() {
                         dismissTicked = false
                         v.parent?.requestDisallowInterceptTouchEvent(holder.videoScale > 1.02f)
                     }
+                    MotionEvent.ACTION_POINTER_DOWN -> {
+                        resetPlaybackSpeed()
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    MotionEvent.ACTION_POINTER_UP -> {
+                        if (ev.pointerCount == 2) {
+                            val newIdx = if (ev.actionIndex == 0) 1 else 0
+                            lastX = ev.getX(newIdx)
+                            lastY = ev.getY(newIdx)
+                        }
+                    }
                     MotionEvent.ACTION_MOVE -> {
-                        if (scaleDetector.isInProgress || ev.pointerCount > 1) {
+                        if (isFastForwarding) {
+                            v.parent?.requestDisallowInterceptTouchEvent(true)
+                        } else if (scaleDetector.isInProgress || ev.pointerCount > 1) {
                             if (swipingDown) {
                                 swipingDown = false
                                 textureView.animate().translationY(0f).scaleX(1f).scaleY(1f).setDuration(140).start()
@@ -948,6 +1430,8 @@ class ViewerActivity : Activity() {
                                 videoControlsWrap.alpha = 1f
                             }
                             swipingUp = false
+                            lastX = ev.x
+                            lastY = ev.y
                             v.parent?.requestDisallowInterceptTouchEvent(true)
                         } else if (holder.videoScale > 1.02f) {
                             holder.videoTx += ev.x - lastX
@@ -984,7 +1468,9 @@ class ViewerActivity : Activity() {
                         }
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        if (swipingDown) {
+                        if (isFastForwarding) {
+                            resetPlaybackSpeed()
+                        } else if (swipingDown) {
                             if (ev.actionMasked == MotionEvent.ACTION_UP && textureView.translationY >= dismissPx) {
                                 stopActiveVideo()
                                 finish()
@@ -1015,10 +1501,7 @@ class ViewerActivity : Activity() {
 
         override fun onBindViewHolder(holder: PageHolder, position: Int) {
             val item = items[position]
-            val maxDim = maxOf(
-                resources.displayMetrics.widthPixels,
-                resources.displayMetrics.heightPixels
-            ).coerceAtMost(2048)
+            val maxDim = maxDecodeDim()
 
             holder.image.visibility = View.VISIBLE
             holder.image.resetZoom()
@@ -1042,6 +1525,7 @@ class ViewerActivity : Activity() {
             holder.textureView.visibility = View.GONE
             holder.videoTouchLayer.visibility = View.GONE
             holder.image.visibility = View.VISIBLE
+            holder.image.stopAnimationIfAny()
             loader.cancel(holder.image)
             holder.image.setImageBitmap(null)
         }

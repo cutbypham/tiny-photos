@@ -2,7 +2,7 @@
 
 A tiny, high-performance, local-first photo & video gallery for Android.
 
-**Release APK size:** ~332 KB (R8 minified, pure Kotlin + Views, only `androidx.recyclerview`).
+**Release APK size:** ~366 KB (R8 minified, pure Kotlin + Views, only `androidx.recyclerview`).
 
 <p align="center">
   <img src="assets/demo.jpg" alt="tiny-photos demo" width="300" />
@@ -14,7 +14,7 @@ I switched to **Syncthing** to mirror photos and videos directly between my Andr
 
 - Sorts by real shot/file date (`DATE_TAKEN` → `File.lastModified()`) so synced files don't all pile under *Today*.
 - Moves deleted items straight to `/sdcard/DCIM/.tiny_trash/` (auto-cleaned after 7 days and ignored by Syncthing via `.stignore`) — fast deletes offline, recoverable if you change your mind.
-- Zero cloud, zero accounts, zero bloat — pure Kotlin + Views in **~332 KB**.
+- Zero cloud, zero accounts, zero bloat — pure Kotlin + Views in **~366 KB**.
 
 ## Download
 
