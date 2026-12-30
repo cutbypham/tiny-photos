@@ -158,7 +158,7 @@ class MainActivity : Activity() {
         override fun onChange(selfChange: Boolean) {
             MediaStoreRepo.dirty = true
             mainHandler.removeCallbacks(reloadDebouncedRunnable)
-            mainHandler.postDelayed(reloadDebouncedRunnable, 500L)
+            mainHandler.postDelayed(reloadDebouncedRunnable, 100L)
         }
     }
 
@@ -827,18 +827,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (!hasPermission()) return
-        if (MediaStoreRepo.dirty || allItems.isEmpty()) {
-            reloadMedia()
-        } else {
-            queryPool.execute {
-                val trashCount = try { TrashStore.count() } catch (_: Throwable) { 0 }
-                mainHandler.post {
-                    if (isFinishing || isDestroyed) return@post
-                    lastTrashCount = trashCount
-                    trashButton.text = if (lastTrashCount > 0) "Trash · $lastTrashCount" else "Trash"
-                }
-            }
-        }
+        reloadMedia()
     }
 
     override fun onDestroy() {

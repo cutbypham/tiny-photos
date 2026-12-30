@@ -137,17 +137,10 @@ object MediaStoreRepo {
                 val filePath = if (dataIdx >= 0 && !c.isNull(dataIdx)) c.getString(dataIdx) else ""
                 val rawDateMs = when {
                     takenMs > 0L -> takenMs
-                    else -> {
-                        val fileModMs = if (filePath.isNotEmpty()) {
-                            try { File(filePath).lastModified() } catch (_: Throwable) { 0L }
-                        } else 0L
-                        when {
-                            fileModMs > 0L -> fileModMs
-                            dateModSec > 0L -> dateModSec * 1000L
-                            dateAddedSec > 0L -> dateAddedSec * 1000L
-                            else -> System.currentTimeMillis()
-                        }
-                    }
+                    dateModSec > 0L -> dateModSec * 1000L
+                    dateAddedSec > 0L -> dateAddedSec * 1000L
+                    filePath.isNotEmpty() -> try { File(filePath).lastModified() } catch (_: Throwable) { System.currentTimeMillis() }
+                    else -> System.currentTimeMillis()
                 }
                 val rawW = if (wIdx >= 0 && !c.isNull(wIdx)) c.getInt(wIdx) else 0
                 val rawH = if (hIdx >= 0 && !c.isNull(hIdx)) c.getInt(hIdx) else 0
@@ -244,17 +237,12 @@ object MediaStoreRepo {
                     c.getString(relIdx).trimEnd('/')
                 } else ""
                 val filePath = if (dataIdx >= 0 && !c.isNull(dataIdx)) c.getString(dataIdx) else ""
-                val rawDateMs = if (takenMs > 0L) {
-                    takenMs
-                } else {
-                    val fileModMs = if (filePath.isNotEmpty()) {
-                        try { File(filePath).lastModified() } catch (_: Throwable) { 0L }
-                    } else 0L
-                    when {
-                        fileModMs > 0L -> fileModMs
-                        dateModSec > 0L -> dateModSec * 1000L
-                        else -> dateAddedSec * 1000L
-                    }
+                val rawDateMs = when {
+                    takenMs > 0L -> takenMs
+                    dateModSec > 0L -> dateModSec * 1000L
+                    dateAddedSec > 0L -> dateAddedSec * 1000L
+                    filePath.isNotEmpty() -> try { File(filePath).lastModified() } catch (_: Throwable) { System.currentTimeMillis() }
+                    else -> System.currentTimeMillis()
                 }
                 cal.timeInMillis = rawDateMs
                 val monthKey = cal.get(Calendar.YEAR) * 12 + cal.get(Calendar.MONTH)
