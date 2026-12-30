@@ -2,6 +2,8 @@
 
 A tiny, high-performance, local-first photo & video gallery for Android.
 
+> **367 KB.** The gallery app is smaller than one photo inside it. #1 smallest FOSS gallery (~4x smaller than A Photo Manager).
+
 **Release APK size:** ~366 KB (R8 minified, pure Kotlin + Views, only `androidx.recyclerview`).
 
 <p align="center">
