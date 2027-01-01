@@ -24,7 +24,7 @@ I switched to **Syncthing** to mirror photos and videos directly between my Andr
 
 Grab the latest `.apk` from [GitHub Releases](https://github.com/cutbypham/tiny-photos/releases/latest) (Android 10+).
 
-## Features (`v0.2.3`)
+## Features (`v0.2.4`)
 
 - **River-flow layout:** pure OLED black (`#000000`) deterministic masonry grid with natural aspect ratios, **Google Photos-style date headers** (`Today`, `Yesterday`, weekday, date), and one-tap select-all-day check circles.
 - **Two-finger pinch columns:** pinch in/out on the grid to switch between **`1`-`5` columns** with haptic feedback and a fade-out pill.

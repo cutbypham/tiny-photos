@@ -11,8 +11,8 @@ android {
         applicationId = "com.cutbypham.tinyphotos"
         minSdk = 29
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.2.3"
+        versionCode = 9
+        versionName = "0.2.4"
     }
 
     buildTypes {
